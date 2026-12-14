@@ -141,7 +141,12 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
                 staged_path = _do_stage(config).path
             files = _do_fetch(config, client, room_id)
 
-        filtered = pipeline.prepare_generation(staged_path, files, meta_path)
+        prepared = pipeline.prepare_generation(staged_path, files, meta_path)
+        ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
+        if prepared.missing_games:
+            ui.warn("No world for " + escape(", ".join(sorted(prepared.missing_games)))
+                    + ": those YAMLs will fail to generate")
+        filtered = prepared.meta
         for game, option in filtered.dropped_options:
             ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
 

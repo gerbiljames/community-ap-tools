@@ -254,8 +254,6 @@ def _download(client: LobbyClient, room_id: str, config: Config) -> pipeline.Roo
 
         files = pipeline.fetch_room(client, room_id, Path(config.runs_dir), bar(yamls_task), bar(apworlds_task))
     ui.ok(f"{ui.plural(files.yaml_count, 'YAML')}, {ui.plural(len(files.apworlds), 'apworld')}")
-    if files.apworlds:
-        ui.output_line(", ".join(a.stem for a in files.apworlds))
     return files
 
 
@@ -263,7 +261,12 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Pat
               parallel: int) -> Batch:
     ui.step(7, STEPS, "Generate")
     with ui.console.status("Loading Archipelago's worlds…"):
-        filtered = pipeline.prepare_generation(staged.path, files, meta_path)
+        prepared = pipeline.prepare_generation(staged.path, files, meta_path)
+    ui.ok(escape(pipeline.describe_apworlds(prepared.apworlds)))
+    if prepared.missing_games:
+        ui.warn("No world for " + escape(", ".join(sorted(prepared.missing_games)))
+                + ": those YAMLs will fail to generate")
+    filtered = prepared.meta
     game_sections = [s for s in filtered.meta if s not in ("meta_description", None)]
     ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the installed games)[/]")
     if filtered.dropped_options:

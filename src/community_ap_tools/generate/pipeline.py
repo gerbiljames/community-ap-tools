@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import yaml
+
 from ..lobby.client import LobbyClient, ProgressCallback
 from . import list_games as list_games_module
 from .meta import FilteredMeta, filter_meta, load_meta, write_meta
@@ -136,14 +138,136 @@ def prepare_meta(meta_path: Path | None, games: dict[str, list[str]], players_di
     return filtered
 
 
-def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path | None) -> FilteredMeta:
+def room_games(players_dir: Path) -> set[str]:
+    """The games the room's YAMLs can roll, including every game a YAML gives a weight above 0."""
+    games: set[str] = set()
+    for path in sorted(players_dir.glob("*.yaml")):
+        if path.name == "meta.yaml":
+            continue
+        try:
+            documents = list(yaml.safe_load_all(path.read_text(encoding="utf-8-sig")))
+        except (yaml.YAMLError, UnicodeDecodeError):
+            continue  # Generate.py reports broken YAMLs itself
+        for document in documents:
+            if not isinstance(document, dict):
+                continue
+            game = document.get("game")
+            if isinstance(game, str):
+                games.add(game)
+            elif isinstance(game, dict):
+                games.update(str(name) for name, weight in game.items() if weight)
+    return games
+
+
+# A world class's game, when it's written out as text: `game = "Hades"` or `game: str = "Hades"`
+_GAME_LINE = re.compile(r"""^\s+game(?:\s*:\s*[\w\[\]."]+)?\s*=\s*(["'])(.+?)\1\s*(?:#.*)?$""", re.M)
+
+
+def apworld_games(path: Path) -> set[str] | None:
+    """The game names an apworld could be for, or None if it can't be told without loading it.
+
+    The apworld's archipelago.json says it when it has one. Manual worlds build theirs from
+    data/game.json. Otherwise any `game = "..."` line in its code is a candidate."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            files = {PurePosixPath(n).parts[1:]: n for n in z.namelist() if len(PurePosixPath(n).parts) > 1}
+
+            if ("archipelago.json",) in files:
+                game = _json_member(z, files[("archipelago.json",)]).get("game")
+                if isinstance(game, str) and game:
+                    return {game}
+
+            if ("data", "game.json") in files:
+                table = _json_member(z, files[("data", "game.json")])
+                creator = table.get("creator", table.get("player"))
+                if isinstance(table.get("game"), str) and isinstance(creator, str):
+                    return {f"Manual_{table['game']}_{creator}"}
+
+            games = set()
+            for parts, name in files.items():
+                if len(parts) == 1 and parts[0].endswith(".py"):
+                    code = z.read(name).decode("utf-8", "replace")
+                    games.update(m.group(2) for m in _GAME_LINE.finditer(code))
+            return games or None
+    except (zipfile.BadZipFile, OSError):
+        return None
+
+
+def _json_member(z: zipfile.ZipFile, name: str) -> dict[str, Any]:
+    try:
+        data = json.loads(z.read(name).decode("utf-8-sig"))
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@dataclass
+class ApworldSelection:
+    used: list[Path]
+    """apworlds for games the room's YAMLs use"""
+    unknown: list[Path]
+    """apworlds that don't show which game they're for, so they're installed to be safe"""
+    skipped: list[Path]
+    """apworlds for games nobody in the room plays"""
+    installed_all: bool = False
+    """True when a room game had no world, so every apworld was installed after all"""
+
+    @property
+    def installed(self) -> list[Path]:
+        return self.used + self.unknown + (self.skipped if self.installed_all else [])
+
+
+def select_apworlds(apworlds: list[Path], games: set[str]) -> ApworldSelection:
+    """Keeps the apworlds the room needs: loading every apworld makes each generation far slower."""
+    selection = ApworldSelection(used=[], unknown=[], skipped=[])
+    for apworld in apworlds:
+        candidates = apworld_games(apworld)
+        if candidates is None:
+            selection.unknown.append(apworld)
+        elif candidates & games:
+            selection.used.append(apworld)
+        else:
+            selection.skipped.append(apworld)
+    return selection
+
+
+@dataclass
+class Preparation:
+    meta: FilteredMeta
+    apworlds: ApworldSelection
+    missing_games: set[str]
+    """Games in the room's YAMLs that no world handles, even with every apworld installed"""
+
+
+def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path | None) -> Preparation:
     """Gets the stage ready to generate the room: its apworlds, the meta file and host.yaml."""
     from .parallel import ensure_host_yaml
 
-    install_apworlds(stage, files.apworlds)
-    filtered = prepare_meta(meta_path, list_games(stage), files.players_dir)
+    wanted = room_games(files.players_dir)
+    selection = select_apworlds(files.apworlds, wanted)
+    install_apworlds(stage, selection.installed)
+    games = list_games(stage)
+    if wanted - set(games) and selection.skipped:
+        # A game's apworld was missed, so fall back to installing everything
+        selection.installed_all = True
+        install_apworlds(stage, selection.installed)
+        games = list_games(stage)
+    filtered = prepare_meta(meta_path, games, files.players_dir)
     ensure_host_yaml(stage)
-    return filtered
+    return Preparation(meta=filtered, apworlds=selection, missing_games=wanted - set(games))
+
+
+def describe_apworlds(selection: ApworldSelection) -> str:
+    if selection.installed_all:
+        return (f"Installed all {len(selection.installed)} apworlds, because a game in the room "
+                "wasn't matched to one (generation will be slower)")
+    used = ", ".join(sorted(a.stem for a in selection.used)) or "none"
+    text = f"Using {len(selection.used)} apworld(s) for the room's games: {used}"
+    if selection.unknown:
+        text += f"; and {len(selection.unknown)} that don't show which game they're for"
+    if selection.skipped:
+        text += f" ({len(selection.skipped)} others not needed)"
+    return text
 
 
 def summarize_room(info: dict[str, Any]) -> dict[str, int]:

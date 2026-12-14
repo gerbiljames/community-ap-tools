@@ -192,3 +192,92 @@ def test_switching_the_stage_between_branches(repo_with_branches, tmp_path):
     assert info.subject == "newer"
     assert stage.current_branch(stage_dir) == "feature/thing"
     assert pipeline.stage_version(stage_dir) == "0.7.0"
+
+
+def _apworld(path, folder, manifest):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(f"{folder}/__init__.py", "")
+        if manifest is not None:
+            z.writestr(f"{folder}/archipelago.json", json.dumps(manifest))
+    return path
+
+
+def test_room_games(tmp_path):
+    players = tmp_path / "Players"
+    players.mkdir()
+    (players / "a.yaml").write_text("name: A\ngame: Hollow Knight\n")
+    (players / "b.yaml").write_text("name: B\ngame:\n  Hades: 1\n  TUNIC: 2\n  Celeste 64: 0\n")
+    (players / "c.yaml").write_text("name: C\ngame: A Short Hike\n---\nname: D\ngame: Factorio\n")
+    (players / "meta.yaml").write_text("meta_description: x\ngame: Not A Player\n")
+    (players / "broken.yaml").write_text("name: [unclosed\n")
+    assert pipeline.room_games(players) == {"Hollow Knight", "Hades", "TUNIC", "A Short Hike", "Factorio"}
+
+
+def test_apworld_games(tmp_path):
+    def games(name, files):
+        path = tmp_path / f"{name}.apworld"
+        with zipfile.ZipFile(path, "w") as z:
+            for member, text in files.items():
+                z.writestr(f"{name}/{member}", text)
+        return pipeline.apworld_games(path)
+
+    assert games("hades", {"archipelago.json": json.dumps({"game": "Hades"})}) == {"Hades"}
+    assert games("manual_x", {
+        "archipelago.json": json.dumps({"authors": ["me"]}),
+        "data/game.json": json.dumps({"game": "AlanWake2", "creator": "Ninjabox"}),
+        "Game.py": 'game_name = "Manual_%s_%s"\n    game = "not set"\n',
+    }) == {"Manual_AlanWake2_Ninjabox"}
+    assert games("old_manual", {"data/game.json": json.dumps({"game": "Old", "player": "Someone"})}) == {"Manual_Old_Someone"}
+    assert games("crab", {
+        "__init__.py": 'class CrabWorld(World):\n    game = "Another Crab\'s Treasure"  # name\n',
+        "Items.py": "class CrabItem(Item):\n    game: str = 'Another Crabs Treasure'\n",
+        "sub/ignored.py": '    game = "Not Top Level"\n',
+    }) == {"Another Crab's Treasure", "Another Crabs Treasure"}
+    assert games("computed", {"__init__.py": "class W(World):\n    game = NAME\n"}) is None
+    (tmp_path / "bad.apworld").write_text("not a zip")
+    assert pipeline.apworld_games(tmp_path / "bad.apworld") is None
+
+
+def test_select_apworlds_keeps_the_rooms_games_and_unknowns(tmp_path):
+    hades = _apworld(tmp_path / "hades.apworld", "hades", {"game": "Hades"})
+    tunic = _apworld(tmp_path / "tunic.apworld", "tunic", {"game": "TUNIC"})
+    old = _apworld(tmp_path / "old.apworld", "old", None)
+    others = [_apworld(tmp_path / f"w{i}.apworld", f"w{i}", {"game": f"Game {i}"}) for i in range(5)]
+
+    selection = pipeline.select_apworlds([hades, tunic, old, *others], {"Hades", "Hollow Knight"})
+
+    assert selection.used == [hades]
+    assert selection.unknown == [old]
+    assert selection.skipped == [tunic, *others]
+    assert selection.installed == [hades, old]
+    assert "1 apworld(s)" in pipeline.describe_apworlds(selection)
+
+    selection.installed_all = True
+    assert len(selection.installed) == 8
+    assert "all 8" in pipeline.describe_apworlds(selection)
+
+
+def test_prepare_generation_installs_everything_when_a_game_is_missed(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    (stage / "custom_worlds").mkdir(parents=True)
+    players = tmp_path / "Players"
+    players.mkdir()
+    (players / "a.yaml").write_text("name: A\ngame: Hidden Game\n")
+    # Says it's for another game, but really holds Hidden Game
+    hidden = _apworld(tmp_path / "hidden.apworld", "hidden", {"game": "Wrong Name"})
+    files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[hidden], yaml_count=1)
+
+    def fake_list_games(stage_path):
+        installed = {p.name for p in (stage_path / "custom_worlds").iterdir()}
+        return {"Hidden Game": []} if "hidden.apworld" in installed else {}
+
+    monkeypatch.setattr(pipeline, "list_games", fake_list_games)
+    monkeypatch.setattr(pipeline, "prepare_meta", lambda meta, games, players_dir: None)
+    import community_ap_tools.generate.parallel as parallel
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+
+    prepared = pipeline.prepare_generation(stage, files, None)
+
+    assert prepared.apworlds.installed_all
+    assert prepared.missing_games == set()
+    assert (stage / "custom_worlds" / "hidden.apworld").exists()
