@@ -15,6 +15,7 @@ from ..config import Config, Credentials
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
 from ..lobby.rooms import RoomRef, parse_room
 from . import pipeline, roms, stage, view
+from .stage import describe_branch
 from .community import CommunityFileError, CommunityFiles
 from .parallel import DEFAULT_SPOILER, new_batch, run_batch
 from .wizard import MAX_PARALLEL, run_wizard
@@ -43,10 +44,11 @@ def _client(lobby_url: str) -> LobbyClient:
 
 
 def _do_stage(config: Config) -> stage.StageInfo:
-    with ui.spinner(f"Updating {config.branch}…") as update:
+    described = describe_branch(config.branch, config.repo_url)
+    with ui.spinner(f"Updating {described}…") as update:
         info = stage.update_checkout(Path(config.stage_dir), config.repo_url, config.branch,
                                      lambda what, _: update(what))
-    ui.ok(f"{escape(config.branch)} at {info.commit[:9]} {escape(info.subject)}")
+    ui.ok(f"{escape(described)} at {info.commit[:9]} {escape(info.subject)}")
     with ui.spinner("Checking Archipelago's dependencies…") as update:
         installed = stage.ensure_env(info.path, on_line=update)
     ui.ok("Dependencies installed" if installed else "Dependencies up to date")

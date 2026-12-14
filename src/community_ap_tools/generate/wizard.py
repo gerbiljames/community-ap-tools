@@ -25,6 +25,7 @@ from ..lobby.auth import LoginError, LoginFlow
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
 from ..lobby.rooms import RoomRef, parse_room
 from . import pipeline, roms, stage, view
+from .stage import describe_branch, repo_name
 from .community import CommunityFileError, CommunityFiles, ResolvedFiles
 from .parallel import DEFAULT_SPOILER, Batch, new_batch, run_batch
 
@@ -155,7 +156,7 @@ def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
         return True
 
     answer = _ask(questionary.autocomplete(
-        "Which branch of Archipelago? (type to search, Tab to complete)",
+        f"Which branch of {repo_name(repo_url)}? (type to search, Tab to complete)",
         choices=branches,
         default=default if not branches or default in branches else "",
         validate=valid,
@@ -193,7 +194,7 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
     staged = pipeline.stage_version(stage_dir) if stage.current_branch(stage_dir) == branch else None
     if staged:
         details.add_row("[dim]Branch's AP version[/]", escape(staged))
-    details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]({escape(config.repo_url)})[/]")
+    details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]from {escape(repo_name(config.repo_url))}[/]")
     details.add_row("[dim]Meta file[/]", escape(resolved.meta.description))
     details.add_row("[dim]Option limits[/]", escape(resolved.limits.description) if resolved.limits else "none")
     ui.console.print(Panel(details, border_style="cyan", expand=False))
@@ -243,16 +244,17 @@ def _stage(config: Config, branch: str, room: dict[str, Any]) -> stage.StageInfo
     stage_dir = Path(config.stage_dir)
     switching = stage.current_branch(stage_dir) not in (None, branch)
     action = "Cloning" if not (stage_dir / ".git").exists() else "Switching to" if switching else "Updating"
+    described = escape(describe_branch(branch, config.repo_url))
     with ui.git_progress() as progress:
-        task = progress.add_task(f"{action} {escape(branch)}…", total=100)
+        task = progress.add_task(f"{action} {described}…", total=100)
 
         def on_progress(what: str, percent: float | None) -> None:
             if percent is not None:
-                progress.update(task, description=f"{action} {escape(branch)}: {escape(what)}", completed=percent)
+                progress.update(task, description=f"{action} {described}: {escape(what)}", completed=percent)
 
         info = stage.update_checkout(stage_dir, config.repo_url, branch, on_progress)
     version = pipeline.stage_version(stage_dir)
-    ui.ok(f"{escape(branch)} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]"
+    ui.ok(f"{described} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]"
           + (f" [dim](AP {escape(version)})[/]" if version else ""))
     if version and str(room.get("ap_version")) != version:
         ui.warn(f"The room is on AP {escape(str(room.get('ap_version')))}, but {escape(branch)} is on {escape(version)}.")

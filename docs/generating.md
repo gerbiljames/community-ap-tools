@@ -10,7 +10,7 @@ cap
 2. **Room:** asks for the room's URL, copied from your browser on the room's page. The URL says which lobby the room is on, so there's no lobby question. Once a lobby has been used, the room's ID alone works too.
 3. **Log in:** if you aren't logged in to that lobby, logs you in with Discord in your browser.
 4. **Check:**
-   - Asks which branch of Archipelago to generate with. It defaults to `community-ap`, and branch names complete as you type.
+   - Asks which branch of Archipelago to generate with, from the saved repository: `gerbiljames/Archipelago-Crystal` unless you changed it (see [Lobby, repository and branch](#lobby-repository-and-branch)). It defaults to `community-ap`, and branch names complete as you type. `cap` names the repository wherever it shows the branch.
    - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.
    - Asks how many generations to run in parallel (see [Several generations at once](#several-generations-at-once)).
 5. **Archipelago:** clones that branch, or updates or switches the checkout to its newest commit, and installs its dependencies into a Python env.

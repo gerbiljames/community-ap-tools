@@ -150,6 +150,25 @@ def update_checkout(
     return StageInfo(path=stage, branch=branch, commit=commit, subject=subject)
 
 
+_GITHUB_REPO = re.compile(r"^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                          r"(?P<name>[^/]+/[^/]+?)(?:\.git)?/?$")
+
+
+def repo_name(repo_url: str) -> str:
+    """The repository as people know it: owner/name on GitHub, otherwise its URL."""
+    match = _GITHUB_REPO.match(repo_url.strip())
+    if match:
+        return match.group("name")
+    url = repo_url.strip().removesuffix("/")
+    return url.removesuffix(".git")
+
+
+def describe_branch(branch: str, repo_url: str) -> str:
+    """The branch with its repository, so it's clear which Archipelago generates: for example
+    "community-ap from gerbiljames/Archipelago-Crystal"."""
+    return f"{branch} from {repo_name(repo_url)}"
+
+
 def list_branches(repo_url: str) -> list[str]:
     """The branches of the repository, without cloning it."""
     output = run(["git", "ls-remote", "--heads", repo_url])
