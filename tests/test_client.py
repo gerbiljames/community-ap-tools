@@ -49,16 +49,6 @@ def test_check_login(client):
 
 
 @respx.mock
-def test_list_rooms_for_admin_and_non_admin(client):
-    route = respx.get(f"{LOBBY}/api/rooms", params={"closed_within": "604800"})
-    route.mock(return_value=httpx.Response(200, json={"rooms": [{"id": ROOM}]}))
-    assert client.list_rooms() == [{"id": ROOM}]
-
-    route.mock(return_value=httpx.Response(303, headers={"location": "/"}))
-    assert client.list_rooms() is None
-
-
-@respx.mock
 def test_server_error(client):
     respx.get(f"{LOBBY}/api/room/{ROOM}").mock(return_value=httpx.Response(500, text="boom"))
     with pytest.raises(LobbyError, match="500"):

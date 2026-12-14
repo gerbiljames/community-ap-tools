@@ -30,7 +30,7 @@ cap
 
 1. **Tools:** checks that git and uv are installed.
 2. **Lobby:** asks for the lobby URL the first time. If you aren't logged in, it logs you in with Discord in your browser.
-3. **Room:** lobby admins pick the room from a list of open and recently closed rooms. Anyone else pastes the room's URL.
+3. **Room:** asks for the room's URL (or just its ID), copied from the room's page on the lobby.
 4. **Check:** shows the room's games and YAML count, and warns about anything odd, then asks you to confirm. It also asks how many generations to run in parallel (see below).
 5. **Archipelago:** clones the `community-ap` branch, or updates it to its newest commit, and installs its dependencies into a Python env.
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby.

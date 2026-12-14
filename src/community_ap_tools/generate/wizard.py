@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +25,6 @@ from . import pipeline, stage, view
 from .parallel import Batch, new_batch, run_batch
 
 STEPS = 8
-
-_PASTE = "__paste__"
 
 
 class Cancelled(Exception):
@@ -104,33 +100,8 @@ def _lobby(config: Config, credentials: Credentials) -> LobbyClient:
     return LobbyClient(config.lobby_url, token)
 
 
-def _room_label(room: dict[str, Any], now: float) -> str:
-    close = room.get("close_date") or 0
-    when = datetime.fromtimestamp(close, tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
-    state = f"closed {when}" if close <= now else f"closes {when}"
-    locked = " · locked" if room.get("locked") else ""
-    return f"{room.get('name', '?')}  ·  {state}  ·  AP {room.get('ap_version', '?')}{locked}"
-
-
-def _pick_room(client: LobbyClient) -> str:
+def _pick_room() -> str:
     ui.step(3, STEPS, "Room")
-    with ui.console.status("Looking for rooms…"):
-        rooms = client.list_rooms()
-
-    if rooms:
-        now = time.time()
-        closed = sorted((r for r in rooms if (r.get("close_date") or 0) <= now), key=lambda r: -r["close_date"])
-        open_ = sorted((r for r in rooms if (r.get("close_date") or 0) > now), key=lambda r: r["close_date"])
-        choices = [questionary.Choice(_room_label(r, now), value=r["id"]) for r in closed + open_]
-        choices.append(questionary.Choice("Paste a room URL or ID…", value=_PASTE))
-        picked = _ask(questionary.select("Which room?", choices=choices, use_search_filter=len(choices) > 10,
-                                         use_jk_keys=False))
-        if picked != _PASTE:
-            return picked
-    elif rooms is None:
-        ui.info("Only lobby admins get a list of rooms, so paste the room's URL instead.")
-    else:
-        ui.info("No open or recently closed rooms on this lobby.")
 
     def valid(text: str) -> bool | str:
         try:
@@ -139,7 +110,11 @@ def _pick_room(client: LobbyClient) -> str:
         except ValueError as e:
             return str(e)
 
-    return parse_room_id(_ask(questionary.text("Room URL or ID:", validate=valid)))
+    return parse_room_id(_ask(questionary.text(
+        "Room URL or ID:",
+        instruction="(copy it from the room's page on the lobby)",
+        validate=valid,
+    )))
 
 
 def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path | None) -> dict[str, Any]:
@@ -298,7 +273,7 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel:
     try:
         _preflight()
         client = _lobby(config, credentials)
-        room_id = _pick_room(client)
+        room_id = _pick_room()
         room = _summary(client, room_id, config, meta_path)
         if parallel is None:
             parallel = ask_parallel()

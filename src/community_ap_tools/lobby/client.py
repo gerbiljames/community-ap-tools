@@ -12,9 +12,6 @@ from .. import __version__
 # A room ID no room has, to check a login: the lobby checks the login before looking the room up
 _NO_ROOM = "00000000-0000-0000-0000-000000000000"
 
-# Most rooms a lobby admin sees when picking one: open ones, and ones that closed in the last week
-RECENT_ROOMS_WINDOW = 7 * 24 * 60 * 60
-
 
 class LobbyError(Exception):
     pass
@@ -102,13 +99,6 @@ class LobbyClient:
 
     def room_info(self, room_id: str) -> dict[str, Any]:
         return self._get_json(f"/api/room/{room_id}")
-
-    def list_rooms(self, closed_within: int = RECENT_ROOMS_WINDOW) -> list[dict[str, Any]] | None:
-        """Open and recently closed rooms, or None if this account isn't a lobby admin."""
-        try:
-            return self._get_json("/api/rooms", closed_within=closed_within)["rooms"]
-        except Forbidden:
-            return None
 
     def _download(self, path: str, dest: Path, progress: ProgressCallback | None) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
