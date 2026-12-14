@@ -13,7 +13,7 @@ from .. import ui
 from ..config import Config, Credentials
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
 from ..lobby.rooms import parse_room_id
-from . import pipeline, stage, view
+from . import pipeline, roms, stage, view
 from .parallel import new_batch, run_batch
 from .wizard import MAX_PARALLEL, run_wizard
 
@@ -111,6 +111,20 @@ def fetch_cmd(room: str) -> None:
         raise _fail(e) from e
 
 
+def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
+    needs = roms.check_roms(staged_path, games, rom_dir)
+    for need in needs:
+        if not need.missing:
+            ui.info(f"ROM for {escape(', '.join(need.games))}: {escape(need.path or '')}")
+    missing = [n for n in needs if n.missing]
+    if missing:
+        listed = "\n".join(f"  {roms.describe(n)}" for n in missing)
+        raise click.ClickException(
+            f"The room can't generate without these ROMs, which aren't in {rom_dir}:\n{listed}\n"
+            "Put them in that folder (any file name), or pass --roms with the folder they're in."
+        )
+
+
 @gen.command("run")
 @click.argument("room")
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
@@ -120,8 +134,11 @@ def fetch_cmd(room: str) -> None:
 @click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
 @click.option("--output", type=click.Path(file_okay=False, path_type=Path),
               help="Folder to put this run's generations in. Defaults to the room's run folder.")
+@click.option("--roms", "rom_dir", type=click.Path(file_okay=False, path_type=Path),
+              help="Folder with the ROMs games like A Link to the Past need to generate. "
+                   "Defaults to the roms folder in the tool's data folder.")
 def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None, no_stage: bool,
-            output: Path | None) -> None:
+            output: Path | None, rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
 
     With --parallel N, runs N generations at once, each with its own seed, and shows each one's
@@ -149,6 +166,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         filtered = prepared.meta
         for game, option in filtered.dropped_options:
             ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
+        _check_roms(staged_path, prepared.games, rom_dir or Path(config.rom_dir))
 
         batch = new_batch(staged_path, files.players_dir, output or files.run_dir / "generations", parallel, seed)
         ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")

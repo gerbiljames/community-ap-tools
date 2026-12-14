@@ -52,6 +52,8 @@ def fake_stage(tmp_path):
     python.parent.mkdir(parents=True)
     os.symlink(sys.executable, python)
     (stage / "Generate.py").write_text(FAKE_GENERATE)
+    # Generations run with Archipelago's file picker turned off, through its settings module
+    (stage / "settings.py").write_text("no_gui = False\n")
     players = tmp_path / "Players"
     players.mkdir()
     return stage, players
@@ -167,3 +169,18 @@ def test_failure_reason_skips_exit_noise_and_lists_invalid_files(tmp_path):
     other.tail.extend(["FileNotFoundError: Zelda no Densetsu.sfc", "Press enter to close.",
                        "EOFError: EOF when reading a line"])
     assert other.failure_reason() == ["FileNotFoundError: Zelda no Densetsu.sfc"]
+
+
+def test_generations_run_without_the_file_picker(tmp_path):
+    from community_ap_tools.generate.parallel import GENERATE_WITHOUT_FILE_PICKER
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "settings.py").write_text("no_gui = False\n")
+    (stage / "Generate.py").write_text(
+        "import sys, settings\nprint('no_gui', settings.no_gui, sys.argv)\n"
+    )
+    import subprocess, sys
+    out = subprocess.run([sys.executable, "-c", GENERATE_WITHOUT_FILE_PICKER, "--seed", "5"],
+                         cwd=stage, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "no_gui True ['Generate.py', '--seed', '5']"

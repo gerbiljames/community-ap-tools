@@ -30,6 +30,7 @@ class Config:
     branch: str = DEFAULT_BRANCH
     stage_dir: str = field(default_factory=lambda: str(data_dir() / "archipelago"))
     runs_dir: str = field(default_factory=lambda: str(data_dir() / "runs"))
+    rom_dir: str = field(default_factory=lambda: str(data_dir() / "roms"))
 
     @classmethod
     def path(cls) -> Path:

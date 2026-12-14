@@ -21,7 +21,7 @@ from ..config import DEFAULT_BRANCH, Config, Credentials, normalize_lobby_url
 from ..lobby.auth import LoginError, LoginFlow
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
 from ..lobby.rooms import parse_room_id
-from . import pipeline, stage, view
+from . import pipeline, roms, stage, view
 from .parallel import Batch, new_batch, run_batch
 
 STEPS = 8
@@ -257,8 +257,48 @@ def _download(client: LobbyClient, room_id: str, config: Config) -> pipeline.Roo
     return files
 
 
+def _roms(stage_path: Path, games: set[str], rom_dir: Path) -> None:
+    """Makes sure the stage has every ROM the room's games need, asking for the ones it can't find."""
+    with ui.console.status("Checking which ROMs the room's games need…"):
+        needs = roms.check_roms(stage_path, games, rom_dir)
+    for need in needs:
+        if not need.missing:
+            ui.ok(f"ROM for {escape(', '.join(need.games))}: [dim]{escape(need.path or '')}[/]")
+
+    while missing := [n for n in needs if n.missing]:
+        ui.warn(f"{ui.plural(len(missing), 'ROM')} the room needs to generate "
+                f"{'is' if len(missing) == 1 else 'are'} missing from {escape(str(rom_dir))}:")
+        for n in missing:
+            wrong = " [the file host.yaml names doesn't match]" if n.status == "invalid" else ""
+            ui.output_line(f"  {roms.describe(n)}{wrong}")
+        need = missing[0]
+        answer = _ask(questionary.path(
+            f"Path to the {need.description} for {', '.join(need.games)} (leave empty to stop):",
+        )).strip()
+        if not answer:
+            raise Cancelled("Stopped: the room can't generate without "
+                            + ", ".join(n.description for n in missing))
+        try:
+            added = roms.add_to_rom_dir(Path(answer), rom_dir)
+        except OSError as e:
+            ui.fail(escape(str(e)))
+            continue
+        copied = not Path(answer).expanduser().resolve().is_relative_to(rom_dir.expanduser().resolve())
+        with ui.console.status("Checking the ROM…"):
+            needs = roms.check_roms(stage_path, games, rom_dir)
+        used_for = [n for n in needs if n.path and Path(n.path).resolve() == added.resolve() and not n.missing]
+        if used_for:
+            kept = ", and keeping a copy in the ROM folder" if copied else ""
+            ui.ok(f"Using it for {escape(', '.join(g for n in used_for for g in n.games))}{kept}")
+        else:
+            if copied:
+                added.unlink(missing_ok=True)
+            ui.fail(f"{escape(answer)} isn't a ROM any of these games accept: "
+                    "its checksum doesn't match the version Archipelago needs")
+
+
 def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Path | None, seed: int | None,
-              parallel: int) -> Batch:
+              parallel: int, rom_dir: Path) -> Batch:
     ui.step(7, STEPS, "Generate")
     with ui.console.status("Loading Archipelago's worlds…"):
         prepared = pipeline.prepare_generation(staged.path, files, meta_path)
@@ -272,6 +312,7 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Pat
     if filtered.dropped_options:
         listed = ", ".join(f"{g}: {o}" for g, o in filtered.dropped_options)
         ui.warn(f"Left out meta options these worlds don't have: {escape(listed)}")
+    _roms(staged.path, prepared.games, rom_dir)
 
     batch = new_batch(staged.path, files.players_dir, files.run_dir / "generations", parallel, seed)
     ui.info(f"Starting {ui.plural(parallel, 'generation')} [dim]({escape(str(batch.folder))})[/]")
@@ -321,7 +362,7 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel:
             parallel = ask_parallel()
         staged = _stage(config, branch, room)
         files = _download(client, room_id, config)
-        batch = _generate(staged, files, meta_path, seed, parallel)
+        batch = _generate(staged, files, meta_path, seed, parallel, Path(config.rom_dir))
         _done(batch, room)
         return 0
     except KeyboardInterrupt:

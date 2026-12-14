@@ -235,6 +235,8 @@ def select_apworlds(apworlds: list[Path], games: set[str]) -> ApworldSelection:
 class Preparation:
     meta: FilteredMeta
     apworlds: ApworldSelection
+    games: set[str]
+    """Games in the room's YAMLs"""
     missing_games: set[str]
     """Games in the room's YAMLs that no world handles, even with every apworld installed"""
 
@@ -254,7 +256,7 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path | None) ->
         games = list_games(stage)
     filtered = prepare_meta(meta_path, games, files.players_dir)
     ensure_host_yaml(stage)
-    return Preparation(meta=filtered, apworlds=selection, missing_games=wanted - set(games))
+    return Preparation(meta=filtered, apworlds=selection, games=wanted, missing_games=wanted - set(games))
 
 
 def describe_apworlds(selection: ApworldSelection) -> str:

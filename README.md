@@ -37,7 +37,10 @@ cap
    - Asks how many generations to run in parallel (see below).
 5. **Archipelago:** clones that branch, or updates or switches the checkout to its newest commit, and installs its dependencies into a Python env.
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby.
-7. **Generate:** puts the apworlds in `custom_worlds`, writes the meta file, and runs the generations, showing each one's progress, CPU and memory.
+7. **Generate:**
+   - Installs the apworlds the room's games need into `custom_worlds`, and writes the meta file.
+   - Checks the ROMs the room's games need (see below), and asks for any it can't find.
+   - Runs the generations, showing each one's progress, CPU and memory.
 8. **Done:** shows where each output zip is. The spoiler is inside each zip.
 
 ### Several generations at once
@@ -64,6 +67,20 @@ Each run goes in its own folder, `runs/<room id>/generations/<date-time>/`, with
 
 Ctrl-C stops every generation, along with any processes they started. `cap gen run` exits with 0 if at least one generation succeeded.
 
+### ROMs
+
+A few games can't generate without their original ROM: on Archipelago 0.6.8 these are A Link to the Past, Lufia II, Mega Man Battle Network 3, Ocarina of Time, Super Mario World, Secret of Evermore, The Legend of Zelda and Yoshi's Island. Apworlds can need one too. Most other ROM games, such as Super Metroid or Pokemon Emerald, only need theirs when the player patches it, so generating needs nothing.
+
+Keep your ROMs in `~/.local/share/community-ap-tools/roms/`, with any file names. Before generating, `cap`:
+
+1. Works out which ROMs the room's games need. A game needs one when its world has a ROM setting and its own pre-generation check fails without that file.
+2. Matches the files in the folder with Archipelago's own check for each ROM, which compares the file's MD5 with the versions it accepts.
+3. Writes the matches into the stage's `host.yaml`.
+
+When a ROM is missing, the wizard says which game needs which ROM, and asks for the file. A file that matches is copied into the ROM folder for next time. `cap gen run` stops with the list of missing ROMs instead; `--roms DIR` uses another folder.
+
+Generations run with Archipelago's file picker turned off, so a missing file fails straight away rather than opening a window for each generation.
+
 ### Without the wizard
 
 The same steps are available one at a time, for scripts:
@@ -72,7 +89,7 @@ The same steps are available one at a time, for scripts:
 cap login --lobby-url https://lobby.example.com   # log in with Discord, through the browser
 cap gen stage                                     # clone or update Archipelago, install its dependencies
 cap gen fetch <room URL or ID>                    # download the room's YAMLs and apworlds
-cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--no-stage] [--output DIR]
+cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--roms DIR] [--no-stage] [--output DIR]
 cap logout
 ```
 
@@ -87,13 +104,16 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 `cap` runs `Generate.py` the way the lobby's own generator does (`ap-worker/gen_wq.py` in Archipelago-lobby):
 
 - **YAMLs:** every YAML in the room, from `/room/<id>/yamls`.
-- **apworlds:** the ones the room's manifest resolves to, from `/room/<id>/worlds/download_all`. They go in the stage's `custom_worlds`, replacing the previous room's. Worlds already in the branch aren't in that zip, so the branch's own copy is used.
+- **apworlds:** the ones the room's manifest resolves to, from `/room/<id>/worlds/download_all`. That's usually the whole index, so only the apworlds for the room's games are installed in the stage's `custom_worlds`, replacing the previous room's: loading all of them makes each generation about 4 times slower and heavier on memory.
+  - An apworld's game comes from its `archipelago.json`, a Manual world's `data/game.json`, or the `game = "..."` lines in its code. Ones that don't show it are installed anyway.
+  - If a room game still has no world, every apworld is installed after all.
+  - Worlds already in the branch aren't in that zip, so the branch's own copy is used.
 - **Meta file:** sections for games that aren't installed are left out, because `Generate.py` stops on them. Options a world doesn't have are left out too, with a warning.
 - **Options:**
   - `--spoiler 1`
   - plando for bosses, items, connections and texts
   - allow-quantity off
-  - server options from the stage's `host.yaml` defaults
+  - server options from the stage's `host.yaml` defaults, plus the ROM paths
 
 ### The meta file
 
@@ -107,6 +127,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 | Login tokens (`credentials.json`, mode 600) | `~/.config/community-ap-tools/` |
 | Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/archipelago/` |
 | Each room's YAMLs, apworlds and generations | `~/.local/share/community-ap-tools/runs/<room id>/` |
+| ROMs | `~/.local/share/community-ap-tools/roms/` (`rom_dir` in `config.json`) |
 
 The checkout belongs to the tool. Every update resets it to the branch on the remote, so anything edited in it by hand is lost. Set `CAP_CONFIG_DIR` and `CAP_DATA_DIR` to use other folders.
 

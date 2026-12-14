@@ -120,7 +120,7 @@ class Generation:
     def command(self) -> list[str]:
         cmd = [
             str(venv_python(self.stage)),
-            "Generate.py",
+            "-c", GENERATE_WITHOUT_FILE_PICKER,
             "--player_files_path", str(self.players_dir),
             "--meta_file_path", str(self.players_dir / "meta.yaml"),
             "--outputpath", str(self.folder),
@@ -371,6 +371,15 @@ def run_batch(batch: Batch, on_update: Callable[[Batch], None] | None = None) ->
     if on_update:
         on_update(batch)
     return batch
+
+
+# Runs Generate.py with Archipelago's file picker turned off. A missing ROM or other required file
+# then fails straight away, rather than opening a window for each generation running at once.
+GENERATE_WITHOUT_FILE_PICKER = (
+    "import runpy, sys, settings; settings.no_gui = True; "
+    "sys.argv = ['Generate.py', *sys.argv[1:]]; "
+    "runpy.run_path('Generate.py', run_name='__main__')"
+)
 
 
 def ensure_host_yaml(stage: Path) -> None:
