@@ -297,7 +297,10 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
         selection.installed_all = True
         install_apworlds(stage, selection.installed)
         worlds = list_games(stage)
-    filtered = prepare_meta(meta_path, worlds.options, files.players_dir)
+    # Only the room's games: a section for any other game makes Generate.py warn, for every YAML,
+    # that the YAML doesn't have that game
+    room_worlds = {game: options for game, options in worlds.options.items() if game in wanted}
+    filtered = prepare_meta(meta_path, room_worlds, files.players_dir)
     limits = load_limits(limits_path) if limits_path else {}
     fitted = fit_limits(limits, wanted, worlds.options, worlds.ranges)
     # Kept out of the players folder, where Generate.py would read it as a YAML

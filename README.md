@@ -110,7 +110,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
   - An apworld's game comes from its `archipelago.json`, a Manual world's `data/game.json`, or the `game = "..."` lines in its code. Ones that don't show it are installed anyway.
   - If a room game still has no world, every apworld is installed after all.
   - Worlds already in the branch aren't in that zip, so the branch's own copy is used.
-- **Meta file:** sections for games that aren't installed are left out, because `Generate.py` stops on them. Options a world doesn't have are left out too, with a warning.
+- **Meta file:** only the sections for the room's games are kept. `Generate.py` stops on a section for a game that isn't installed, and warns about every other game's section for every YAML. Options a world doesn't have are left out too, with a warning.
 - **Option limits:** only the limits for the room's games apply. One naming an option the world doesn't have, or one that isn't a number, is left out with a warning.
 - **Options:**
   - `--spoiler 1`

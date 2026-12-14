@@ -376,3 +376,26 @@ def test_one_lobby_has_one_login_however_its_url_is_written(tmp_path):
     creds.set("HTTPS://Lobby.Example.com:443/room/x", Credential(token="t", username="u"))
     assert creds.get("https://lobby.example.com").token == "t"
     assert creds.get("https://user@lobby.example.com/").token == "t"
+
+
+def test_the_meta_file_keeps_only_the_rooms_games(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    (stage / "custom_worlds").mkdir(parents=True)
+    players = tmp_path / "Players"
+    players.mkdir()
+    (players / "a.yaml").write_text("name: A\ngame: Hades\n")
+    meta = tmp_path / "meta.yaml"
+    meta.write_text("meta_description: test\nHades:\n  fatesanity: false\nJigsaw:\n  percentage_fillers_itempool: 0\n")
+    files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[], yaml_count=1)
+    # Jigsaw is installed in the stage, but nobody in the room plays it
+    monkeypatch.setattr(pipeline, "list_games", lambda stage_path: pipeline.StageWorlds(
+        {"Hades": ["fatesanity"], "Jigsaw": ["percentage_fillers_itempool"]}))
+    import community_ap_tools.generate.parallel as parallel
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+
+    pipeline.prepare_generation(stage, files, meta, None)
+
+    import yaml
+    assert yaml.safe_load((players / "meta.yaml").read_text()) == {
+        "meta_description": "test", "Hades": {"fatesanity": False},
+    }

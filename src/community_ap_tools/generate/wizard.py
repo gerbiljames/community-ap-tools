@@ -333,7 +333,7 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
         ui.warn(escape(warning))
     filtered = prepared.meta
     game_sections = [s for s in filtered.meta if s not in ("meta_description", None)]
-    ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the installed games)[/]")
+    ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the room's games)[/]")
     if filtered.dropped_options:
         listed = ", ".join(f"{g}: {o}" for g, o in filtered.dropped_options)
         ui.warn(f"Left out meta options these worlds don't have: {escape(listed)}")
