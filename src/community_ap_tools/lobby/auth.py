@@ -12,7 +12,7 @@ import threading
 import time
 import webbrowser
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -38,6 +38,10 @@ class _Result:
 
 def _make_handler(state: str, result: _Result, done: threading.Event) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
+        # A connection that sends nothing (a browser's spare connection, or anything else on this
+        # machine) is dropped rather than kept open
+        timeout = 10
+
         def do_GET(self) -> None:
             url = urlparse(self.path)
             if url.path != "/callback":
@@ -45,7 +49,7 @@ def _make_handler(state: str, result: _Result, done: threading.Event) -> type[Ba
                 return
 
             params = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if not secrets.compare_digest(params.get("state", ""), state):
+            if not secrets.compare_digest(params.get("state", "").encode(), state.encode()):
                 # Not from the login this CLI started: ignore it and keep waiting for the real one
                 self._reply(400, "Login failed", "This login link doesn't match the one the tool opened.")
                 return
@@ -73,6 +77,13 @@ def _make_handler(state: str, result: _Result, done: threading.Event) -> type[Ba
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    # Each connection on its own thread, so one that stalls can't hold up the real callback, and
+    # closing the server doesn't wait for it
+    daemon_threads = True
+    block_on_close = False
+
+
 class LoginFlow:
     """One browser login. Start it, show `url` to the user, then `wait()` for the result."""
 
@@ -80,7 +91,7 @@ class LoginFlow:
         self.state = secrets.token_urlsafe(32)
         self._result = _Result()
         self._done = threading.Event()
-        self._server = HTTPServer(("127.0.0.1", 0), _make_handler(self.state, self._result, self._done))
+        self._server = _Server(("127.0.0.1", 0), _make_handler(self.state, self._result, self._done))
         self.port = self._server.server_address[1]
         self.url = f"{lobby_url}/auth/cli?{urlencode({'port': self.port, 'state': self.state})}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)

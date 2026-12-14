@@ -34,6 +34,9 @@ class NumberPrompt:
         self._buffer = ""
         self._submitted: queue.SimpleQueue[int] = queue.SimpleQueue()
         self._lock = threading.Lock()
+        # Where we are in an escape sequence, as keys like F5 (ESC [ 1 5 ~) or arrows send: None
+        # outside one, "esc" just after ESC, "csi" inside its parameters
+        self._escape: str | None = None
 
     @property
     def buffer(self) -> str:
@@ -43,13 +46,24 @@ class NumberPrompt:
     def feed(self, text: str) -> None:
         with self._lock:
             for char in text:
-                if char.isdigit() and char.isascii():
+                if self._escape == "esc":
+                    if char in "[O":
+                        self._escape = "csi"
+                        continue
+                    self._escape = None  # A lone Esc: the key after it counts as usual
+                elif self._escape == "csi":
+                    # Parameters and intermediates until the final byte, which is in @ to ~
+                    if "@" <= char <= "~":
+                        self._escape = None
+                    continue
+                if char == _ESCAPE:
+                    self._buffer = ""
+                    self._escape = "esc"
+                elif char.isdigit() and char.isascii():
                     if len(self._buffer) < self.MAX_DIGITS:
                         self._buffer += char
                 elif char in _BACKSPACE:
                     self._buffer = self._buffer[:-1]
-                elif char == _ESCAPE:
-                    self._buffer = ""
                 elif char in _ENTER:
                     if self._buffer:
                         self._submitted.put(int(self._buffer))

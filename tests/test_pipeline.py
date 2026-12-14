@@ -281,3 +281,96 @@ def test_prepare_generation_installs_everything_when_a_game_is_missed(tmp_path, 
     assert prepared.apworlds.installed_all
     assert prepared.missing_games == set()
     assert (stage / "custom_worlds" / "hidden.apworld").exists()
+
+
+def test_broken_apworlds_are_left_out(tmp_path):
+    good = _apworld(tmp_path / "hades.apworld", "hades", {"game": "Hades"})
+    broken = tmp_path / "broken.apworld"
+    broken.write_bytes(b"PK\x03\x04 this is not really a zip")
+    prepared = pipeline.Preparation(meta=None, apworlds=pipeline.select_apworlds([good, broken], {"Hades"}),
+                                    games={"Hades"}, missing_games=set())
+    assert prepared.apworlds.installed == [good]
+    assert prepared.apworlds.broken == [broken]
+    [warning] = pipeline.preparation_warnings(prepared)
+    assert "broken.apworld" in warning
+
+
+def test_an_interrupted_install_is_still_cleaned_up_next_time(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    worlds = [_apworld(tmp_path / f"w{i}.apworld", f"w{i}", {"game": f"G{i}"}) for i in range(3)]
+    real_copy = pipeline.shutil.copy2
+    copied = []
+
+    def copy_then_fail(src, dst):
+        if len(copied) == 2:
+            raise KeyboardInterrupt
+        copied.append(src)
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(pipeline.shutil, "copy2", copy_then_fail)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.install_apworlds(stage, worlds)
+    monkeypatch.setattr(pipeline.shutil, "copy2", real_copy)
+
+    pipeline.install_apworlds(stage, [])
+    assert sorted(p.name for p in (stage / "custom_worlds").iterdir()) == [".cap-installed.json"]
+
+
+def test_extract_renames_names_that_differ_only_in_case_and_skips_drive_names(tmp_path):
+    zip_path = tmp_path / "yamls.zip"
+    with zipfile.ZipFile(zip_path, "w") as z:
+        z.writestr("Player.yaml", "name: A\n")
+        z.writestr("player.yaml", "name: B\n")
+        z.writestr("C:evil.yaml", "name: C\n")
+    names = sorted(p.name for p in pipeline._extract_flat(zip_path, tmp_path / "out", ".yaml"))
+    assert names == ["Player.yaml", "player (2).yaml"]
+
+
+def test_requirements_that_didnt_install_stop_the_stage(tmp_path, monkeypatch):
+    stage_dir = tmp_path / "stage"
+    python = stage.venv_python(stage_dir)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    (stage_dir / "requirements.txt").write_text("something\n")
+    commands = []
+
+    def fake_run(cmd, cwd=None, on_line=None):
+        commands.append(cmd)
+        if cmd[1] == "-c":
+            raise stage.StageError("`check` failed with exit code 3:\nRequirement something is not satisfied")
+        return []
+
+    monkeypatch.setattr(stage, "run", fake_run)
+    with pytest.raises(stage.StageError, match=r"(?s)didn.t all install.*something is not satisfied"):
+        stage.ensure_env(stage_dir)
+    assert not stage.env_is_current(stage_dir)
+    assert [c[1] for c in commands] == ["ModuleUpdate.py", "-c"]
+
+
+def test_a_venv_without_python_is_recreated(tmp_path, monkeypatch):
+    stage_dir = tmp_path / "stage"
+    (stage_dir / ".venv").mkdir(parents=True)
+    commands = []
+    monkeypatch.setattr(stage, "run", lambda cmd, cwd=None, on_line=None: commands.append(cmd) or [])
+    stage.ensure_env(stage_dir)
+    assert commands[0][:3] == ["uv", "venv", "--clear"]
+
+
+def test_credentials_survive_a_broken_file(tmp_path):
+    creds = Credentials(tmp_path / "credentials.json")
+    creds.path.write_text("{ not json")
+    assert creds.get("https://lobby.example.com") is None
+    creds.set("https://lobby.example.com", Credential(token="t", username="u"))
+    assert creds.get("https://lobby.example.com").token == "t"
+    assert stat.S_IMODE(os.stat(creds.path).st_mode) == 0o600
+
+    creds.path.write_text(json.dumps({"https://lobby.example.com": {"username": "no token"}}))
+    assert creds.get("https://lobby.example.com") is None
+
+
+def test_one_lobby_has_one_login_however_its_url_is_written(tmp_path):
+    creds = Credentials(tmp_path / "credentials.json")
+    creds.set("HTTPS://Lobby.Example.com:443/room/x", Credential(token="t", username="u"))
+    assert creds.get("https://lobby.example.com").token == "t"
+    assert creds.get("https://user@lobby.example.com/").token == "t"

@@ -68,3 +68,43 @@ def test_browser_that_fails_to_open_is_reported():
     assert flow.start(open_browser=broken) is False
     threading.Thread(target=_callback, args=(flow,), kwargs={"state": flow.state, "token": "t"}).start()
     assert flow.wait(5).token == "t"
+
+
+def test_an_idle_connection_doesnt_block_the_login():
+    import socket
+    import time
+
+    flow = LoginFlow("https://lobby.example.com")
+    flow.start(open_browser=lambda _: True)
+    idle = socket.create_connection(("127.0.0.1", flow.port))  # connects, then sends nothing
+    try:
+        assert _callback(flow, state=flow.state, token="t") == 200
+        started = time.monotonic()
+        assert flow.wait(5).token == "t"
+        assert time.monotonic() - started < 2
+    finally:
+        idle.close()
+
+
+def test_an_idle_connection_doesnt_stop_the_timeout():
+    import socket
+    import time
+
+    flow = LoginFlow("https://lobby.example.com")
+    flow.start(open_browser=lambda _: True)
+    idle = socket.create_connection(("127.0.0.1", flow.port))
+    try:
+        started = time.monotonic()
+        with pytest.raises(LoginError, match="Timed out"):
+            flow.wait(0.5)
+        assert time.monotonic() - started < 3
+    finally:
+        idle.close()
+
+
+def test_a_non_ascii_state_is_refused_not_a_crash():
+    flow = LoginFlow("https://lobby.example.com")
+    flow.start(open_browser=lambda _: True)
+    assert _callback(flow, state="é" * 10, token="t") == 400
+    assert _callback(flow, state=flow.state, token="t") == 200
+    flow.wait(5)

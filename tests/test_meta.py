@@ -70,3 +70,10 @@ def test_filter_drops_sections_left_empty():
     result = filter_meta(meta, {"Yacht Dice": ["minimal_number_of_dice_and_rolls"]})
     assert result.meta == {"meta_description": "test"}
     assert result.dropped_options == [("Yacht Dice", "include_scores")]
+
+
+def test_filter_drops_sections_with_every_option_commented_out():
+    meta = yaml.safe_load("meta_description: x\nHades:\n#  fatesanity: false\n")
+    assert meta["Hades"] is None
+    filtered = filter_meta(meta, {"Hades": ["fatesanity"]})
+    assert "Hades" not in filtered.meta

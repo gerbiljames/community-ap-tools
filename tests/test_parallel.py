@@ -270,3 +270,119 @@ def test_stop_footer():
     assert "type its number" in stop_footer("", None).plain
     assert "Stop generation 3" in stop_footer("3", "ignored while typing").plain
     assert stop_footer("", "Stopping generation 2").plain.startswith(" Stopping generation 2")
+
+
+# Ignores SIGTERM, as a stuck generation might, and starts a child that does too
+STUBBORN_GENERATE = """
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c",
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])
+out = sys.argv[sys.argv.index("--outputpath") + 1]
+with open(os.path.join(out, "pids"), "w") as f:
+    f.write(f"{os.getpid()} {child.pid}")
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+# Runs a batch of stubborn generations in its own process, so the test can send it signals
+BATCH_SCRIPT = """
+import os, sys, time
+from pathlib import Path
+from community_ap_tools.generate import parallel
+from community_ap_tools.generate.parallel import new_batch, run_batch
+parallel.STOP_GRACE = float(sys.argv[3])
+batch = new_batch(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[2]).parent / "batches", 2, seed=None)
+def ready(b):
+    if all((g.folder / "pids").exists() for g in b.generations) and not getattr(ready, "said", False):
+        ready.said = True
+        print("READY " + " ".join(str(g.folder) for g in b.generations), flush=True)
+try:
+    run_batch(batch, ready)
+except KeyboardInterrupt:
+    print("INTERRUPTED " + " ".join(g.status.value for g in batch.generations), flush=True)
+    sys.exit(130)
+"""
+
+
+def _run_stubborn_batch(fake_stage, tmp_path, grace, signals):
+    import signal as sig
+    import subprocess
+
+    stage, players = fake_stage
+    (stage / "Generate.py").write_text(STUBBORN_GENERATE)
+    script = tmp_path / "batch.py"
+    script.write_text(BATCH_SCRIPT)
+    proc = subprocess.Popen([sys.executable, str(script), str(stage), str(players), str(grace)],
+                            stdout=subprocess.PIPE, text=True)
+    line = proc.stdout.readline()
+    assert line.startswith("READY"), line
+    folders = line.split()[1:]
+    pids = [int(p) for folder in folders for p in open(os.path.join(folder, "pids")).read().split()]
+    started = time.monotonic()
+    for s, delay in signals:
+        time.sleep(delay)
+        proc.send_signal(getattr(sig, s))
+    out, _ = proc.communicate(timeout=30)
+    return proc.returncode, out, pids, time.monotonic() - started
+
+
+def test_a_second_ctrl_c_while_stopping_kills_everything_now(fake_stage, tmp_path):
+    returncode, out, pids, took = _run_stubborn_batch(fake_stage, tmp_path, grace=20,
+                                                      signals=[("SIGINT", 0.2), ("SIGINT", 1.0)])
+    assert returncode == 130
+    assert "INTERRUPTED cancelled cancelled" in out
+    assert took < 10  # didn't wait out the 20s grace
+    assert _pids_gone(pids)
+
+
+def test_sigterm_to_cap_stops_the_generations(fake_stage, tmp_path):
+    returncode, out, pids, took = _run_stubborn_batch(fake_stage, tmp_path, grace=1,
+                                                      signals=[("SIGTERM", 0.2)])
+    assert returncode == 130
+    assert "INTERRUPTED cancelled cancelled" in out
+    assert _pids_gone(pids)
+
+
+def test_a_leftover_child_doesnt_hold_up_the_batch(fake_stage, tmp_path):
+    stage, players = fake_stage
+    (stage / "Generate.py").write_text(
+        "import os, subprocess, sys\n"
+        "out = sys.argv[sys.argv.index('--outputpath') + 1]\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "open(os.path.join(out, 'pids'), 'w').write(str(child.pid))\n"
+        "open(os.path.join(out, 'AP_5000.zip'), 'w').close()\n"
+        "print('Done. Enjoy.', flush=True)\n"
+    )
+    batch = new_batch(stage, players, tmp_path / "batches", 1, seed=5)
+    started = time.monotonic()
+    run_batch(batch)
+    assert time.monotonic() - started < 10
+    generation = batch.generations[0]
+    assert generation.status == Status.SUCCEEDED
+    assert "Done. Enjoy." in generation.tail
+    assert _pids_gone([int((generation.folder / "pids").read_text())])
+
+
+def test_a_stop_after_it_finished_keeps_the_success(fake_stage, tmp_path):
+    stage, players = fake_stage
+    batch = new_batch(stage, players, tmp_path / "batches", 1, seed=20)
+    generation = batch.generations[0]
+    generation.start()
+    generation._proc.wait(30)
+    generation.request_stop()  # typed in the moment before the batch noticed it had finished
+    generation.poll()
+    assert generation.status == Status.SUCCEEDED
+    assert generation.output_zip is not None
+
+
+def test_number_prompt_ignores_function_and_arrow_keys():
+    from community_ap_tools.keys import NumberPrompt
+
+    prompt = NumberPrompt()
+    prompt.feed("\x1b[15~\x1b[5~\x1bOP\x1b[A")  # F5, PageUp, F1, Up
+    assert prompt.buffer == ""
+    prompt.feed("2\x1b[15~")
+    assert prompt.buffer == ""  # Esc (the start of F5) clears what was typed
+    prompt.feed("\x1b3\r")  # a lone Esc, then a key
+    assert prompt.submitted() == [3]

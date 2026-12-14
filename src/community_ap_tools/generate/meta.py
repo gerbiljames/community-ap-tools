@@ -19,7 +19,7 @@ def bundled_meta_path() -> Path:
 
 
 def load_meta(path: Path | None = None) -> dict[Any, Any]:
-    meta = yaml.safe_load((path or bundled_meta_path()).read_text())
+    meta = yaml.safe_load((path or bundled_meta_path()).read_text(encoding="utf-8-sig"))
     if not isinstance(meta, dict) or "meta_description" not in meta:
         raise ValueError(f"{path or 'meta.yaml'} isn't a meta file: it needs a `meta_description`.")
     return meta
@@ -48,6 +48,9 @@ def filter_meta(meta: dict[Any, Any], games: dict[str, list[str]]) -> FilteredMe
         if section not in games:
             result.dropped_games.append(str(section))
             continue
+        if content is None:
+            # Every option commented out: Generate.py would stop on a section with nothing in it
+            continue
         if not isinstance(content, dict):
             result.meta[section] = copy.deepcopy(content)
             continue
@@ -66,4 +69,4 @@ def filter_meta(meta: dict[Any, Any], games: dict[str, list[str]]) -> FilteredMe
 
 
 def write_meta(meta: dict[Any, Any], path: Path) -> None:
-    path.write_text(yaml.safe_dump(meta, sort_keys=False, allow_unicode=True))
+    path.write_text(yaml.safe_dump(meta, sort_keys=False, allow_unicode=True), encoding="utf-8")

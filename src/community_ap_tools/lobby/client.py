@@ -23,8 +23,7 @@ class NotLoggedIn(LobbyError):
 
 
 class Forbidden(LobbyError):
-    def __init__(self) -> None:
-        super().__init__("Your lobby account isn't allowed to do this.")
+    """The lobby refused a request while logged in: the account isn't allowed, or something failed."""
 
 
 def check_reachable(base_url: str) -> str | None:
@@ -62,22 +61,29 @@ class LobbyClient:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    @staticmethod
-    def _check(response: httpx.Response) -> None:
-        # The lobby turns a refused request into a redirect: to the login page when not logged in,
-        # and to `/` when logged in but not allowed (see `unauthorized` in the lobby's lib.rs)
+    def _check(self, response: httpx.Response) -> None:
+        path = response.url.path
+        # The lobby turns a refused request into a redirect: to the login page when not logged in.
+        # Anything else is an error on its side, or a refusal, and it puts the reason in a message
+        # for the browser session, which the tool shares, rather than in the response
         if response.is_redirect:
             location = response.headers.get("location", "")
             if location.startswith("/auth/login"):
                 raise NotLoggedIn()
-            if location == "/":
-                raise Forbidden()
-            raise LobbyError(f"Unexpected redirect from the lobby to {location!r}")
-        if response.status_code in (401, 403):
+            raise Forbidden(
+                f"The lobby refused {path}: either your account isn't allowed to do that, or something "
+                f"went wrong on the lobby. It shows why on the next page you open on {self.base_url} "
+                "in your browser."
+            )
+        if response.status_code == 401:
             raise NotLoggedIn()
         if response.is_error:
+            # A streamed response has to be read before its text can be
+            response.read()
             detail = response.text.strip()[:300]
-            raise LobbyError(f"The lobby answered {response.status_code} for {response.url.path}: {detail}")
+            if response.status_code == 403:
+                raise Forbidden(f"The lobby refused {path}: {detail or 'your account is not allowed to do that'}")
+            raise LobbyError(f"The lobby answered {response.status_code} for {path}: {detail}")
 
     def _get_json(self, path: str, **params: Any) -> Any:
         try:

@@ -178,6 +178,18 @@ def _requirements_hash(stage: Path) -> str:
     return digest.hexdigest()
 
 
+# Fails, naming the requirement, when one isn't installed: ModuleUpdate asks to install it through
+# confirm(), which here stops instead
+_CHECK_REQUIREMENTS = (
+    "import sys, ModuleUpdate\n"
+    "def missing(message):\n"
+    "    print(message.strip(), flush=True)\n"
+    "    sys.exit(3)\n"
+    "ModuleUpdate.confirm = missing\n"
+    "ModuleUpdate.update(yes=False)\n"
+)
+
+
 def env_is_current(stage: Path) -> bool:
     try:
         stamp = json.loads((stage / _ENV_STAMP).read_text())
@@ -196,10 +208,19 @@ def ensure_env(stage: Path, on_line: LineCallback | None = None, force: bool = F
         return False
 
     if not venv_python(stage).exists():
-        # --seed: Archipelago's ModuleUpdate installs requirements with pip
-        run(["uv", "venv", "--seed", "--python", PYTHON_VERSION, ".venv"], cwd=stage, on_line=on_line)
+        # --seed: Archipelago's ModuleUpdate installs requirements with pip. --clear: a .venv left
+        # without a working Python (say its Python was uninstalled) is replaced, not refused
+        run(["uv", "venv", "--clear", "--seed", "--python", PYTHON_VERSION, ".venv"], cwd=stage, on_line=on_line)
 
+    (stage / _ENV_STAMP).unlink(missing_ok=True)
     run([str(venv_python(stage)), "ModuleUpdate.py", "--yes"], cwd=stage, on_line=on_line)
+    # ModuleUpdate ignores pip's exit code, so a failed install looks like a successful one. Check
+    # the way Generate.py will: without this, every generation would stop on "press enter to install"
+    try:
+        run([str(venv_python(stage)), "-c", _CHECK_REQUIREMENTS], cwd=stage)
+    except StageError as e:
+        raise StageError("Archipelago's requirements didn't all install, so the stage can't generate. "
+                         "Run it again to retry the install.\n" + str(e).split("\n", 1)[-1]) from e
 
     (stage / _ENV_STAMP).write_text(json.dumps({"requirements": _requirements_hash(stage)}) + "\n")
     return True

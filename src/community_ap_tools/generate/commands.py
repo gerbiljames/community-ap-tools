@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import zipfile
 from pathlib import Path
 
 import click
@@ -57,7 +58,7 @@ def _do_fetch(config: Config, client: LobbyClient, room_id: str) -> pipeline.Roo
             f"AP {escape(str(info.get('ap_version', '?')))}")
     staged = pipeline.stage_version(Path(config.stage_dir))
     if staged and str(info.get("ap_version")) != staged:
-        ui.warn(f"The room is on AP {info.get('ap_version')}, but the stage is on {staged}.")
+        ui.warn(f"The room is on AP {escape(str(info.get('ap_version')))}, but the stage is on {escape(staged)}.")
     files = pipeline.fetch_room(client, room_id, Path(config.runs_dir))
     ui.ok(f"Downloaded {ui.plural(files.yaml_count, 'YAML')} and {ui.plural(len(files.apworlds), 'apworld')} "
           f"to {escape(str(files.run_dir))}")
@@ -155,6 +156,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
     config = Config.load()
     ref = _room(room, config)
     room_id = ref.room_id
+    batch = None
     try:
         with _client(ref.lobby_url or "") as client:
             client.check_login()
@@ -168,9 +170,8 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
 
         prepared = pipeline.prepare_generation(staged_path, files, meta_path)
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
-        if prepared.missing_games:
-            ui.warn("No world for " + escape(", ".join(sorted(prepared.missing_games)))
-                    + ": those YAMLs will fail to generate")
+        for warning in pipeline.preparation_warnings(prepared):
+            ui.warn(escape(warning))
         filtered = prepared.meta
         for game, option in filtered.dropped_options:
             ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
@@ -180,10 +181,21 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")
         with view.LiveView() as on_update:
             run_batch(batch, on_update)
+    except KeyboardInterrupt:
+        ui.console.print()
+        if batch is not None:
+            view.print_summary(batch)
+            ui.info(f"Record: {escape(str(batch.folder / 'generations.json'))}")
+        ui.warn("Cancelled.")
+        sys.exit(130)
     except NotLoggedIn as e:
         raise click.ClickException(str(e)) from e
     except (LobbyError, stage.StageError) as e:
         raise _fail(e) from e
+    except zipfile.BadZipFile as e:
+        raise click.ClickException(f"A file from the lobby isn't a valid zip: {e}. Run it again to download it again.") from e
+    except OSError as e:
+        raise click.ClickException(f"Couldn't read or write a file: {e}") from e
 
     view.print_summary(batch)
     for g in batch.succeeded:

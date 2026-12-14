@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
+import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -64,12 +67,23 @@ class Credential:
 def normalize_lobby_url(url: str) -> str:
     """Just the lobby's address, such as https://lobby.example.com, from any URL on the lobby.
 
-    The lobby is served from the root of its site, so a room page's URL works too."""
+    The lobby is served from the root of its site, so a room page's URL works too. Anything that
+    doesn't change which lobby it is (a user name and password, the default port, case) is dropped,
+    so that one lobby always has one saved login."""
     url = url.strip()
-    if not url.startswith(("http://", "https://")):
+    if not re.match(r"^https?://", url, re.IGNORECASE):
         url = "https://" + url.lstrip("/")
     split = urlsplit(url)
-    return urlunsplit((split.scheme, split.netloc.lower(), "", "", ""))
+    host = split.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"  # IPv6
+    try:
+        port = split.port
+    except ValueError:
+        port = None
+    if port and port != {"http": 80, "https": 443}.get(split.scheme):
+        host += f":{port}"
+    return urlunsplit((split.scheme, host, "", "", ""))
 
 
 class Credentials:
@@ -80,32 +94,62 @@ class Credentials:
 
     def _read(self) -> dict[str, dict[str, str]]:
         try:
-            return json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text())
         except FileNotFoundError:
             return {}
+        except (ValueError, OSError):
+            return {}  # Unreadable: treated as logged out, and replaced by the next login
+        if not isinstance(data, dict):
+            return {}
+        return {url: entry for url, entry in data.items()
+                if isinstance(entry, dict) and isinstance(entry.get("token"), str)}
 
     def _write(self, data: dict[str, dict[str, str]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Created with 0600 rather than chmod-ed afterwards, so the token is never readable by others
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(data, indent=2) + "\n")
-        os.chmod(self.path, 0o600)
+        # Written to a new file that only the user can read (mkstemp makes it 0600), then moved
+        # into place: the token is never readable by others, and a crash can't leave half a file
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".credentials-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(data, indent=2) + "\n")
+            os.replace(tmp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+    @contextlib.contextmanager
+    def _locked(self):
+        """One change at a time, so that two `cap`s logging in at once both keep their login."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import fcntl
+        except ImportError:  # Windows
+            yield
+            return
+        with open(self.path.with_name(self.path.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
     def get(self, lobby_url: str) -> Credential | None:
         entry = self._read().get(normalize_lobby_url(lobby_url))
         if not entry:
             return None
-        return Credential(token=entry["token"], username=entry.get("username", "?"))
+        return Credential(token=entry["token"], username=entry.get("username") or "?")
 
     def set(self, lobby_url: str, credential: Credential) -> None:
-        data = self._read()
-        data[normalize_lobby_url(lobby_url)] = asdict(credential)
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            data[normalize_lobby_url(lobby_url)] = asdict(credential)
+            self._write(data)
 
     def remove(self, lobby_url: str) -> bool:
-        data = self._read()
-        removed = data.pop(normalize_lobby_url(lobby_url), None) is not None
-        if removed:
-            self._write(data)
+        with self._locked():
+            data = self._read()
+            removed = data.pop(normalize_lobby_url(lobby_url), None) is not None
+            if removed:
+                self._write(data)
         return removed

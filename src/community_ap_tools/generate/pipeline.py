@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -44,7 +44,8 @@ def run_dir_for(runs_dir: Path, room_id: str) -> Path:
 def _safe_name(member: str) -> str | None:
     """The file name of a zip member, or None if it isn't a plain file name."""
     name = PurePosixPath(member).name
-    if not name or name in (".", "..") or "\\" in name:
+    # Backslashes and colons could make a path on Windows (a folder, or a drive like C:)
+    if not name or name in (".", "..") or "\\" in name or ":" in name:
         return None
     return name
 
@@ -55,6 +56,7 @@ def _extract_flat(zip_path: Path, dest: Path, suffix: str, prefix: str = "") -> 
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     extracted = []
+    taken: set[str] = set()
     with zipfile.ZipFile(zip_path) as z:
         for info in z.infolist():
             if info.is_dir() or not info.filename.startswith(prefix):
@@ -62,6 +64,12 @@ def _extract_flat(zip_path: Path, dest: Path, suffix: str, prefix: str = "") -> 
             name = _safe_name(info.filename)
             if not name or not name.lower().endswith(suffix):
                 continue
+            # Names that differ only in case would be one file on Windows and macOS
+            stem, n = name[: -len(suffix)], 2
+            while name.lower() in taken:
+                name = f"{stem} ({n}){suffix}"
+                n += 1
+            taken.add(name.lower())
             target = dest / name
             with z.open(info) as src, target.open("wb") as out:
                 shutil.copyfileobj(src, out)
@@ -97,13 +105,17 @@ def install_apworlds(stage: Path, apworlds: list[Path]) -> None:
         previous = json.loads(installed_list.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         previous = []
+    # Recorded before anything changes, so that an install cut short (Ctrl-C, a full disk) still
+    # gets cleaned up next time rather than leaving apworlds behind that nothing removes
+    new = [a.name for a in apworlds]
+    installed_list.write_text(json.dumps(sorted(set(previous) | set(new))) + "\n")
     for name in previous:
         if _safe_name(name) == name:
             (custom / name).unlink(missing_ok=True)
 
     for apworld in apworlds:
         shutil.copy2(apworld, custom / apworld.name)
-    installed_list.write_text(json.dumps([a.name for a in apworlds]) + "\n")
+    installed_list.write_text(json.dumps(new) + "\n")
 
 
 def stage_version(stage: Path) -> str | None:
@@ -209,6 +221,8 @@ class ApworldSelection:
     """apworlds that don't show which game they're for, so they're installed to be safe"""
     skipped: list[Path]
     """apworlds for games nobody in the room plays"""
+    broken: list[Path] = field(default_factory=list)
+    """apworlds that aren't valid zips: never installed, because one stops Archipelago loading any world"""
     installed_all: bool = False
     """True when a room game had no world, so every apworld was installed after all"""
 
@@ -217,10 +231,22 @@ class ApworldSelection:
         return self.used + self.unknown + (self.skipped if self.installed_all else [])
 
 
+def _is_valid_zip(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as z:
+            z.namelist()
+        return True
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
 def select_apworlds(apworlds: list[Path], games: set[str]) -> ApworldSelection:
     """Keeps the apworlds the room needs: loading every apworld makes each generation far slower."""
     selection = ApworldSelection(used=[], unknown=[], skipped=[])
     for apworld in apworlds:
+        if not _is_valid_zip(apworld):
+            selection.broken.append(apworld)
+            continue
         candidates = apworld_games(apworld)
         if candidates is None:
             selection.unknown.append(apworld)
@@ -270,6 +296,18 @@ def describe_apworlds(selection: ApworldSelection) -> str:
     if selection.skipped:
         text += f" ({len(selection.skipped)} others not needed)"
     return text
+
+
+def preparation_warnings(prepared: Preparation) -> list[str]:
+    """Problems with the room's worlds that the user should know about before generating."""
+    warnings = []
+    if prepared.apworlds.broken:
+        names = ", ".join(sorted(a.name for a in prepared.apworlds.broken))
+        warnings.append(f"Left out apworlds that aren't valid zips, so would stop Archipelago loading: {names}")
+    if prepared.missing_games:
+        warnings.append("No world for " + ", ".join(sorted(prepared.missing_games))
+                        + ": those YAMLs will fail to generate")
+    return warnings
 
 
 def summarize_room(info: dict[str, Any]) -> dict[str, int]:

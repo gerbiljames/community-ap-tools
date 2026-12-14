@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Callable, Generator
 
-from rich.console import Console, Group
+from rich.console import Console, Group, RenderableType
 from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
@@ -50,7 +50,7 @@ def output_line(line: str) -> None:
 
 
 def error_panel(title: str, message: str, tail: list[str] | None = None, hint: str | None = None) -> None:
-    parts: list[object] = [Text(message)]
+    parts: list[RenderableType] = [Text(message)]
     if tail:
         parts.append(Text("\n" + "\n".join(tail[-15:]), style="dim"))
     if hint:
@@ -83,6 +83,7 @@ def git_progress() -> Progress:
 @contextmanager
 def spinner(message: str) -> Generator[Callable[[str], None]]:
     """A spinner with `message`; the yielded function shows the latest output line under it."""
+    message = escape(message)
     with console.status(f"[bold]{message}[/]") as status:
         def update(line: str) -> None:
             line = line.strip()

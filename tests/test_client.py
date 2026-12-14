@@ -85,3 +85,34 @@ def test_check_reachable():
 
     respx.get("https://down.example.com/health").mock(side_effect=httpx.ConnectError("refused"))
     assert "Couldn't reach" in check_reachable("https://down.example.com")
+
+
+def _streaming(status, body=b"", headers=None):
+    """A response that isn't read yet, like a real download's."""
+    def chunks():
+        yield body
+    return httpx.Response(status, headers=headers, content=chunks())
+
+
+@pytest.mark.parametrize("status", [500, 404])
+def test_download_error_is_a_lobby_error_not_a_crash(tmp_path, status):
+    transport = httpx.MockTransport(lambda request: _streaming(status, b"the lobby broke"))
+    with LobbyClient(LOBBY, "t", transport=transport) as client:
+        with pytest.raises(LobbyError, match="the lobby broke"):
+            client.download_yamls(ROOM, tmp_path / "yamls.zip")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_refusal_redirect_says_where_to_see_why(tmp_path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(303, headers={"location": f"/room/{ROOM}"}))
+    with LobbyClient(LOBBY, "t", transport=transport) as client:
+        with pytest.raises(Forbidden, match="next page you open on https://lobby.example.com"):
+            client.download_apworlds(ROOM, tmp_path / "apworlds.zip")
+    assert list(tmp_path.iterdir()) == []
+
+
+@respx.mock
+def test_403_is_a_refusal_not_a_lost_login(client):
+    respx.get(f"{LOBBY}/api/room/{ROOM}").mock(return_value=httpx.Response(403, text="Not your room"))
+    with pytest.raises(Forbidden, match="Not your room"):
+        client.room_info(ROOM)

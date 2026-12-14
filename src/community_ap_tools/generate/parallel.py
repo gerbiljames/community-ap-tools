@@ -7,6 +7,7 @@ can say how heavy the room is to generate.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import psutil
 
@@ -29,6 +30,8 @@ from .stage import venv_python
 PLANDO = "bosses,items,connections,texts"
 
 SAMPLE_INTERVAL = 0.5
+# How long to wait for the rest of a finished generation's output
+READER_JOIN_TIMEOUT = 2.0
 # How long a generation that was asked to stop gets to exit before it's killed
 STOP_GRACE = 5.0
 
@@ -162,7 +165,7 @@ class Generation:
 
     def _read_output(self) -> None:
         assert self._proc and self._proc.stdout
-        with self.log_path.open("w") as log:
+        with self.log_path.open("w", encoding="utf-8", errors="replace") as log:
             for line in self._proc.stdout:
                 log.write(line)
                 log.flush()
@@ -212,21 +215,29 @@ class Generation:
             if self.stop_requested is not None and time.monotonic() - self.stop_requested > STOP_GRACE:
                 self._signal(signal.SIGKILL)
             return
+        self._finish()
+
+    def _finish(self) -> None:
+        """Records how the process ended. It must have exited."""
+        assert self._proc
+        # Anything it started that's still running is stopped with it. Otherwise a leftover child
+        # holding its output open would keep the reader, and so the whole batch, waiting
+        self._signal(signal.SIGKILL)
         if self._reader:
-            self._reader.join()
+            self._reader.join(READER_JOIN_TIMEOUT)
         self.ended = time.monotonic()
         self.returncode = self._proc.returncode
         self.usage.rss = 0
         self.usage.cpu_percent = 0.0
-        if self.stop_requested is not None:
-            self.status = Status.CANCELLED
-            return
         zips = sorted(self.folder.glob("AP_*.zip"), key=lambda p: p.stat().st_mtime)
         if self.returncode == 0 and zips:
+            # Even if a stop was asked for: it had already finished
             self.status = Status.SUCCEEDED
             self.output_zip = zips[-1]
             match = _SEED_FROM_ZIP.match(self.output_zip.name)
             self.seed_name = match.group(1) if match else None
+        elif self.stop_requested is not None:
+            self.status = Status.CANCELLED
         else:
             self.status = Status.FAILED
             if self.returncode == 0:
@@ -252,26 +263,8 @@ class Generation:
                 pass
 
     def stop(self, grace: float = STOP_GRACE) -> None:
-        """Stops the process and everything it started."""
-        if not self._proc or self.status != Status.RUNNING:
-            if self.status == Status.WAITING:
-                self.status = Status.CANCELLED
-            return
-        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
-            try:
-                os.killpg(self._proc.pid, sig)
-            except ProcessLookupError:
-                break
-            try:
-                self._proc.wait(wait)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if self._reader:
-            self._reader.join(5)
-        self.ended = time.monotonic()
-        self.returncode = self._proc.returncode
-        self.status = Status.CANCELLED
+        """Stops the process and everything it started, waiting until it has."""
+        stop_all([self], grace)
 
     def failure_reason(self) -> list[str]:
         """The lines of the output that say why the generation failed, without Archipelago's exit noise."""
@@ -383,26 +376,106 @@ def run_batch(batch: Batch, on_update: Callable[[Batch], None] | None = None) ->
     """
     psutil.cpu_percent(None)  # The first call only starts the measurement
     try:
-        for generation in batch.generations:
-            generation.start()
-        while not batch.done:
-            _sample_system(batch)
+        # Being killed or losing the terminal stops the generations too: they run in their own
+        # sessions, so nothing else would
+        with _signals_interrupt():
             for generation in batch.generations:
-                generation.sample()
-                generation.poll()
-            if on_update:
-                on_update(batch)
-            if not batch.done:
-                time.sleep(SAMPLE_INTERVAL)
+                generation.start()
+            while not batch.done:
+                _sample_system(batch)
+                for generation in batch.generations:
+                    generation.sample()
+                    generation.poll()
+                if on_update:
+                    on_update(batch)
+                if not batch.done:
+                    time.sleep(SAMPLE_INTERVAL)
     except BaseException:
-        for generation in batch.generations:
-            generation.stop()
+        stop_all(batch.generations, on_tick=(lambda: on_update(batch)) if on_update else None)
         raise
     finally:
         batch.write_record()
     if on_update:
         on_update(batch)
     return batch
+
+
+_STOP_SIGNALS = tuple(s for s in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s)
+
+
+@contextlib.contextmanager
+def _signals_interrupt() -> Iterator[None]:
+    """SIGTERM and SIGHUP raise KeyboardInterrupt, as Ctrl-C does, so that cleanup runs."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(signum: int, _frame: object) -> None:
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    previous = {s: signal.signal(s, interrupt) for s in _STOP_SIGNALS if s != signal.SIGINT}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
+
+
+@contextlib.contextmanager
+def _signals_hurry() -> Iterator[threading.Event]:
+    """While stopping, another Ctrl-C (or SIGTERM, SIGHUP) means "kill them now", rather than
+    interrupting the cleanup and leaving generations running."""
+    hurry = threading.Event()
+    if threading.current_thread() is not threading.main_thread():
+        yield hurry
+        return
+    previous = {s: signal.signal(s, lambda *_: hurry.set()) for s in _STOP_SIGNALS}
+    try:
+        yield hurry
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
+
+
+def stop_all(generations: list[Generation], grace: float = STOP_GRACE,
+             on_tick: Callable[[], None] | None = None) -> None:
+    """Stops these generations together and everything they started, waiting until they have.
+
+    Each gets SIGTERM, then SIGKILL once `grace` has passed for all of them (or straight away on
+    another Ctrl-C). A generation that finished in the meantime keeps its result."""
+    for generation in generations:
+        if generation.status == Status.WAITING:
+            generation.status = Status.CANCELLED
+    running = [g for g in generations if g.status == Status.RUNNING and g._proc]
+    if not running:
+        return
+    now = time.monotonic()
+    with _signals_hurry() as hurry:
+        for generation in running:
+            if generation.stop_requested is None:
+                generation.stop_requested = now
+            generation._signal(signal.SIGTERM)
+        deadline = now + grace
+        while not hurry.is_set() and time.monotonic() < deadline:
+            if all(g._proc.poll() is not None for g in running if g._proc):
+                break
+            if on_tick:
+                try:
+                    on_tick()
+                except KeyboardInterrupt:
+                    hurry.set()
+                except Exception:
+                    pass  # Showing progress must never stop the cleanup
+            time.sleep(0.1)
+        for generation in running:
+            generation._signal(signal.SIGKILL)
+        for generation in running:
+            assert generation._proc
+            try:
+                generation._proc.wait(5)
+            except subprocess.TimeoutExpired:
+                continue  # Unkillable (stuck in the kernel): nothing more can be done
+            generation._finish()
 
 
 # Runs Generate.py with Archipelago's file picker turned off. A missing ROM or other required file

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import questionary
 from rich.markup import escape
 from rich.panel import Panel
+from rich.style import Style
+from rich.text import Text
 from rich.table import Table
 
 from .. import ui
@@ -44,7 +47,7 @@ def login_interactive(lobby_url: str, credentials: Credentials) -> str:
         ui.info("Opened your browser on the lobby. Log in with Discord there, then confirm.")
     else:
         ui.warn("Couldn't open a browser. Open this link to log in:")
-    ui.console.print(f"  [link={flow.url}]{flow.url}[/link]", soft_wrap=True)
+    ui.console.print(Text("  ") + Text(flow.url, style=Style(link=flow.url)), soft_wrap=True)
     with ui.console.status("[bold]Waiting for you to approve in the browser…[/]"):
         credential = flow.wait()
     credentials.set(lobby_url, credential)
@@ -199,7 +202,8 @@ def ask_parallel(default: int = 1) -> int:
     memory = ui.format_size(psutil.virtual_memory().total)
 
     def valid(text: str) -> bool | str:
-        if text.strip().isdigit() and 1 <= int(text) <= MAX_PARALLEL:
+        text = text.strip()
+        if text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_PARALLEL:
             return True
         return f"Enter a number from 1 to {MAX_PARALLEL}"
 
@@ -209,7 +213,7 @@ def ask_parallel(default: int = 1) -> int:
         instruction=f"(each gets its own seed; this machine has {cores} cores and {memory} of RAM)",
         validate=valid,
     ))
-    count = int(answer)
+    count = int(answer.strip())
     if count > cores:
         ui.warn(f"That's more generations than this machine has cores ({cores}), so each will be slower.")
     return count
@@ -306,9 +310,8 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Pat
     with ui.console.status("Loading Archipelago's worlds…"):
         prepared = pipeline.prepare_generation(staged.path, files, meta_path)
     ui.ok(escape(pipeline.describe_apworlds(prepared.apworlds)))
-    if prepared.missing_games:
-        ui.warn("No world for " + escape(", ".join(sorted(prepared.missing_games)))
-                + ": those YAMLs will fail to generate")
+    for warning in pipeline.preparation_warnings(prepared):
+        ui.warn(escape(warning))
     filtered = prepared.meta
     game_sections = [s for s in filtered.meta if s not in ("meta_description", None)]
     ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the installed games)[/]")
@@ -344,9 +347,18 @@ def _done(batch: Batch, room: dict[str, Any]) -> None:
     grid.add_row("[dim]Record[/]", escape(str(batch.folder / "generations.json")))
     ui.console.print(Panel(grid, title="[bold green]Generated[/]", border_style="green", expand=False))
 
-    if sys.stdin.isatty() and _ask(questionary.confirm("Open the output folder?", default=False)):
+    if not sys.stdin.isatty():
+        return
+    try:
+        open_folder = _ask(questionary.confirm("Open the output folder?", default=False))
+    except KeyboardInterrupt:
+        return  # The generation is done: Ctrl-C here only means "no"
+    if open_folder:
         opener = {"darwin": "open", "win32": "explorer"}.get(sys.platform, "xdg-open")
-        subprocess.Popen([opener, str(batch.folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.Popen([opener, str(batch.folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            ui.warn(f"Couldn't open it: it's {escape(str(batch.folder))}")
 
 
 def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel: int | None = None,
@@ -388,6 +400,13 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel:
         return 1
     except (LobbyError, stage.StageError) as e:
         ui.error_panel("Something went wrong", str(e))
+        return 1
+    except zipfile.BadZipFile as e:
+        ui.error_panel("Bad download", f"A file from the lobby isn't a valid zip: {e}",
+                       hint="Run `cap` again to download it again.")
+        return 1
+    except OSError as e:
+        ui.error_panel("Couldn't read or write a file", str(e))
         return 1
     finally:
         if client:

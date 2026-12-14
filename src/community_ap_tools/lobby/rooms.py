@@ -35,7 +35,8 @@ def parse_room(text: str) -> RoomRef:
     if "/" in before_id:
         candidate = normalize_lobby_url(before_id)
         host = urlsplit(candidate).hostname or ""
-        # A real host, not just the "room/" of a path pasted without its lobby
-        if "." in host or ":" in host or host == "localhost":
+        # With http:// or https:// it's a URL, whatever the host. Without, it must look like a
+        # host, not just the "room/" of a path pasted without its lobby
+        if host and ("://" in before_id or "." in host or ":" in host or host == "localhost"):
             lobby = candidate
     return RoomRef(room_id=room_id, lobby_url=lobby)

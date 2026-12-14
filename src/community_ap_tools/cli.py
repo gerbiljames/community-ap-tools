@@ -6,6 +6,8 @@ import sys
 
 import click
 
+from rich.markup import escape
+
 from . import __version__, ui
 from .config import Config, Credentials, normalize_lobby_url
 from .generate.commands import gen
@@ -51,7 +53,7 @@ def logout() -> None:
     """Forget the saved lobby login."""
     config = Config.load()
     if config.lobby_url and Credentials().remove(config.lobby_url):
-        ui.ok(f"Logged out of {config.lobby_url}")
+        ui.ok(f"Logged out of {escape(config.lobby_url)}")
     else:
         ui.info("Wasn't logged in.")
 
