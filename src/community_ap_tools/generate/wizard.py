@@ -39,8 +39,19 @@ def _ask(question: questionary.Question) -> Any:
     return question.unsafe_ask()
 
 
+def revoke_quietly(lobby_url: str, token: str) -> None:
+    """Logs a token out on the lobby if it can, for a login being replaced: one left behind
+    would only stop working after 90 days."""
+    try:
+        with LobbyClient(lobby_url, token) as client:
+            client.revoke_token()
+    except LobbyError:
+        pass
+
+
 def login_interactive(lobby_url: str, credentials: Credentials) -> str:
     """Logs in through the browser and saves the token. Returns the token."""
+    previous = credentials.get(lobby_url)
     flow = LoginFlow(lobby_url)
     opened = flow.start()
     if opened:
@@ -51,6 +62,8 @@ def login_interactive(lobby_url: str, credentials: Credentials) -> str:
     with ui.console.status("[bold]Waiting for you to approve in the browser…[/]"):
         credential = flow.wait()
     credentials.set(lobby_url, credential)
+    if previous and previous.token != credential.token:
+        revoke_quietly(lobby_url, previous.token)
     ui.ok(f"Logged in as [bold]{escape(credential.username)}[/]")
     return credential.token
 
@@ -110,8 +123,8 @@ def _login(lobby_url: str, credentials: Credentials) -> LobbyClient:
     if credential:
         client = LobbyClient(lobby_url, credential.token)
         try:
-            client.check_login()
-            ui.ok(f"Logged in as [bold]{escape(credential.username)}[/]")
+            username = client.check_login()
+            ui.ok(f"Logged in as [bold]{escape(username)}[/]")
             return client
         except NotLoggedIn:
             client.close()

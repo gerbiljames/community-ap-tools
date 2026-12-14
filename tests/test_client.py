@@ -15,10 +15,12 @@ def client():
 
 
 @respx.mock
-def test_sends_session_cookie(client):
+def test_sends_the_token_as_bearer(client):
     route = respx.get(f"{LOBBY}/api/room/{ROOM}").mock(return_value=httpx.Response(200, json={"name": "Room"}))
     assert client.room_info(ROOM) == {"name": "Room"}
-    assert "session=the-token" in route.calls.last.request.headers["cookie"]
+    request = route.calls.last.request
+    assert request.headers["authorization"] == "Bearer the-token"
+    assert "cookie" not in request.headers
 
 
 @respx.mock
@@ -31,21 +33,41 @@ def test_login_redirect_means_not_logged_in(client):
 
 
 @respx.mock
-def test_redirect_home_means_forbidden(client):
+def test_other_redirect_means_a_lobby_without_tokens(client):
     respx.get(f"{LOBBY}/api/room/{ROOM}").mock(return_value=httpx.Response(303, headers={"location": "/"}))
-    with pytest.raises(Forbidden):
+    with pytest.raises(LobbyError, match="command line tools") as e:
         client.room_info(ROOM)
+    assert not isinstance(e.value, (NotLoggedIn, Forbidden))
 
 
 @respx.mock
 def test_check_login(client):
-    route = respx.get(f"{LOBBY}/api/room/00000000-0000-0000-0000-000000000000")
-    route.mock(return_value=httpx.Response(404, json={"error": "Couldn't find the room"}))
-    client.check_login()
+    route = respx.get(f"{LOBBY}/auth/cli/token")
+    route.mock(return_value=httpx.Response(200, json={"username": "Kestrel"}))
+    assert client.check_login() == "Kestrel"
 
-    route.mock(return_value=httpx.Response(303, headers={"location": "/auth/login?redirect=/api/room/x"}))
-    with pytest.raises(NotLoggedIn):
+    route.mock(return_value=httpx.Response(401, text="Your login has expired or was revoked: log in again"))
+    with pytest.raises(NotLoggedIn, match="revoked"):
         client.check_login()
+
+
+@respx.mock
+def test_revoke_token(client):
+    route = respx.delete(f"{LOBBY}/auth/cli/token")
+    route.mock(return_value=httpx.Response(204))
+    assert client.revoke_token() is True
+    assert route.calls.last.request.headers["authorization"] == "Bearer the-token"
+
+    route.mock(return_value=httpx.Response(404, text="This login had already expired or been revoked"))
+    assert client.revoke_token() is False
+
+    route.mock(return_value=httpx.Response(500, text="boom"))
+    with pytest.raises(LobbyError, match="boom"):
+        client.revoke_token()
+
+    route.mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(LobbyError, match="Couldn't reach"):
+        client.revoke_token()
 
 
 @respx.mock
@@ -103,12 +125,19 @@ def test_download_error_is_a_lobby_error_not_a_crash(tmp_path, status):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_refusal_redirect_says_where_to_see_why(tmp_path):
-    transport = httpx.MockTransport(lambda request: httpx.Response(303, headers={"location": f"/room/{ROOM}"}))
+def test_refusal_of_a_download_gives_the_lobbys_reason(tmp_path):
+    transport = httpx.MockTransport(lambda request: _streaming(403, b"Your account isn't allowed to do that"))
     with LobbyClient(LOBBY, "t", transport=transport) as client:
-        with pytest.raises(Forbidden, match="next page you open on https://lobby.example.com"):
+        with pytest.raises(Forbidden, match="isn't allowed"):
             client.download_apworlds(ROOM, tmp_path / "apworlds.zip")
     assert list(tmp_path.iterdir()) == []
+
+
+@respx.mock
+def test_401_is_a_lost_login(client):
+    respx.get(f"{LOBBY}/api/room/{ROOM}").mock(return_value=httpx.Response(401, text="expired"))
+    with pytest.raises(NotLoggedIn, match="cap login"):
+        client.room_info(ROOM)
 
 
 @respx.mock

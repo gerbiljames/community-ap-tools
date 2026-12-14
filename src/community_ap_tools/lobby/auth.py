@@ -1,13 +1,20 @@
 """Logging in to a lobby with Discord, through the user's browser.
 
-The CLI listens on 127.0.0.1 and opens the lobby's `/auth/cli` page. After the user logs in with
-Discord and confirms, the lobby sends the browser back to `http://127.0.0.1:<port>/callback` with
-a token, which the CLI then sends as its `session` cookie.
+This is OAuth's flow for native apps (RFC 8252) with PKCE (RFC 7636). The CLI listens on
+127.0.0.1, makes a random verifier, and opens the lobby's `/auth/cli` page with the verifier's
+SHA-256 as `code_challenge`. After the user logs in with Discord and confirms, the lobby sends the
+browser back to `http://127.0.0.1:<port>/callback` with a one-time code. The CLI exchanges the
+code and the verifier at `/auth/cli/token` for a token, which it sends as `Authorization: Bearer`.
+
+The token can only read, and the lobby forgets it once it hasn't been used for 90 days.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import secrets
+import socket
 import threading
 import time
 import webbrowser
@@ -16,6 +23,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
+import httpx
+
+from .. import __version__
 from ..config import Credential
 
 LOGIN_TIMEOUT = 300
@@ -32,7 +42,7 @@ class LoginError(Exception):
 
 @dataclass
 class _Result:
-    credential: Credential | None = None
+    code: str | None = None
     error: str | None = None
 
 
@@ -54,12 +64,12 @@ def _make_handler(state: str, result: _Result, done: threading.Event) -> type[Ba
                 self._reply(400, "Login failed", "This login link doesn't match the one the tool opened.")
                 return
 
-            token = params.get("token")
-            if not token:
-                result.error = "The lobby didn't send a token."
+            code = params.get("code")
+            if not code:
+                result.error = "The lobby didn't send a login code."
                 self._reply(400, "Login failed", result.error)
             else:
-                result.credential = Credential(token=token, username=params.get("username") or "?")
+                result.code = code
                 self._reply(200, "Logged in", "You can close this tab and go back to the terminal.")
             done.set()
 
@@ -84,16 +94,43 @@ class _Server(ThreadingHTTPServer):
     block_on_close = False
 
 
+def default_label() -> str:
+    """How the lobby lists this login, so that the user can tell which computer it's on."""
+    host = socket.gethostname().strip() or "this computer"
+    return f"cap on {host}"[:64]
+
+
+def code_challenge(verifier: str) -> str:
+    """PKCE's S256 challenge for a verifier."""
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
 class LoginFlow:
     """One browser login. Start it, show `url` to the user, then `wait()` for the result."""
 
-    def __init__(self, lobby_url: str):
+    def __init__(
+        self,
+        lobby_url: str,
+        label: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.lobby_url = lobby_url
         self.state = secrets.token_urlsafe(32)
+        # 64 characters: within the 43 to 128 that RFC 7636 allows
+        self._verifier = secrets.token_urlsafe(48)
+        self._transport = transport
         self._result = _Result()
         self._done = threading.Event()
         self._server = _Server(("127.0.0.1", 0), _make_handler(self.state, self._result, self._done))
         self.port = self._server.server_address[1]
-        self.url = f"{lobby_url}/auth/cli?{urlencode({'port': self.port, 'state': self.state})}"
+        query = {
+            "port": self.port,
+            "state": self.state,
+            "code_challenge": code_challenge(self._verifier),
+            "label": label or default_label(),
+        }
+        self.url = f"{lobby_url}/auth/cli?{urlencode(query)}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     def start(self, open_browser: Callable[[str], object] = webbrowser.open) -> bool:
@@ -115,6 +152,34 @@ class LoginFlow:
             self._server.shutdown()
             self._server.server_close()
 
-        if self._result.error or not self._result.credential:
+        if self._result.error or not self._result.code:
             raise LoginError(self._result.error or "The login didn't finish.")
-        return self._result.credential
+        return self._exchange(self._result.code)
+
+    def _exchange(self, code: str) -> Credential:
+        """The token for the code the browser brought back."""
+        try:
+            with httpx.Client(
+                headers={"User-Agent": f"community-ap-tools/{__version__}"},
+                timeout=30,
+                transport=self._transport,
+            ) as http:
+                response = http.post(
+                    f"{self.lobby_url}/auth/cli/token",
+                    json={"code": code, "code_verifier": self._verifier},
+                )
+        except httpx.HTTPError as e:
+            raise LoginError(f"Couldn't reach the lobby to finish the login: {e}") from e
+
+        if response.status_code != 200:
+            detail = response.text.strip()[:300] or f"it answered {response.status_code}"
+            raise LoginError(f"The lobby refused the login: {detail}")
+        try:
+            body = response.json()
+            token = body["token"]
+        except (ValueError, KeyError, TypeError):
+            raise LoginError("The lobby's answer to the login wasn't understood.") from None
+        if not isinstance(token, str) or not token:
+            raise LoginError("The lobby's answer to the login wasn't understood.")
+        username = body.get("username")
+        return Credential(token=token, username=username if isinstance(username, str) and username else "?")

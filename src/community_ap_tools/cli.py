@@ -13,6 +13,7 @@ from .config import Config, Credentials, normalize_lobby_url
 from .generate.commands import gen
 from .generate.wizard import login_interactive, run_wizard
 from .lobby.auth import LoginError
+from .lobby.client import LobbyClient, LobbyError
 
 
 @click.group(invoke_without_command=True)
@@ -50,12 +51,25 @@ def login(url: str | None, lobby_option: str | None) -> None:
 
 @app.command()
 def logout() -> None:
-    """Forget the saved lobby login."""
+    """Log out of the lobby, and forget the login on this computer."""
     config = Config.load()
-    if config.lobby_url and Credentials().remove(config.lobby_url):
-        ui.ok(f"Logged out of {escape(config.lobby_url)}")
-    else:
+    credentials = Credentials()
+    credential = credentials.get(config.lobby_url) if config.lobby_url else None
+    if not config.lobby_url or not credential:
         ui.info("Wasn't logged in.")
+        return
+
+    try:
+        with LobbyClient(config.lobby_url, credential.token) as client:
+            client.revoke_token()
+    except LobbyError as e:
+        ui.warn(
+            f"Couldn't log out on the lobby: {escape(str(e))}\n"
+            f"The login is forgotten here anyway. To be sure it can't be used, log it out on "
+            f"{escape(config.lobby_url)}/auth/tokens"
+        )
+    credentials.remove(config.lobby_url)
+    ui.ok(f"Logged out of {escape(config.lobby_url)}")
 
 
 app.add_command(gen)

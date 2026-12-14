@@ -90,7 +90,7 @@ cap login <room URL or lobby URL>                 # log in with Discord, through
 cap gen stage                                     # clone or update Archipelago, install its dependencies
 cap gen fetch <room URL or ID>                    # download the room's YAMLs and apworlds
 cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--roms DIR] [--no-stage] [--output DIR]
-cap logout
+cap logout                                        # log out on the lobby too
 ```
 
 The lobby comes from the room's URL. A bare room ID uses the last lobby used.
@@ -126,7 +126,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 | What | Where (Linux) |
 |---|---|
 | Settings (`config.json`) | `~/.config/community-ap-tools/` |
-| Login tokens (`credentials.json`, mode 600) | `~/.config/community-ap-tools/` |
+| Login tokens, read-only (`credentials.json`, mode 600) | `~/.config/community-ap-tools/` |
 | Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/archipelago/` |
 | Each room's YAMLs, apworlds and generations | `~/.local/share/community-ap-tools/runs/<room id>/` |
 | ROMs | `~/.local/share/community-ap-tools/roms/` (`rom_dir` in `config.json`) |
@@ -135,15 +135,19 @@ The checkout belongs to the tool. Every update resets it to the branch on the re
 
 ## Logging in
 
-The lobby only does Discord login in a browser, so `cap login` uses the same browser flow that `gh auth login` uses:
+The lobby only does Discord login in a browser, so `cap login` uses the browser flow other command line tools use (OAuth for native apps, with PKCE):
 
 1. `cap` listens on `127.0.0.1` and opens the lobby's `/auth/cli` page.
-2. You log in with Discord there if you aren't already, and confirm.
-3. The lobby sends your browser back to `cap` with a token, which `cap` keeps in `credentials.json`.
+2. You log in with Discord there if you aren't already. The page names the login ("cap on <your computer>") and you confirm.
+3. The lobby sends your browser back to `cap` with a one-time code, valid for two minutes.
+4. `cap` exchanges the code for a token, with a secret that never went through the browser, and keeps the token in `credentials.json`.
 
-The token lets `cap` do anything you can do on the lobby. `cap logout` deletes it.
+The token can only read: `cap` can see the rooms, YAMLs and apworlds you can see, but can't change anything on the lobby. It stops working once it hasn't been used for 90 days. To end it sooner:
 
-This needs a lobby that has the `/auth/cli` route (the `cli-login` branch of Archipelago-lobby).
+- `cap logout` logs it out on the lobby and deletes it here. Logging in again also logs out the login it replaces.
+- The lobby's **Tool logins** page (`/auth/tokens`, in the menu) lists your tools' logins and can log any of them out, for example one on a computer you no longer have.
+
+This needs a lobby with these routes (the `cli-login` branch of Archipelago-lobby).
 
 ## Development
 

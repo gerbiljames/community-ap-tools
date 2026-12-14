@@ -9,17 +9,13 @@ import httpx
 
 from .. import __version__
 
-# A room ID no room has, to check a login: the lobby checks the login before looking the room up
-_NO_ROOM = "00000000-0000-0000-0000-000000000000"
-
-
 class LobbyError(Exception):
     pass
 
 
 class NotLoggedIn(LobbyError):
     def __init__(self) -> None:
-        super().__init__("Not logged in to the lobby, or the login expired. Run `cap login`.")
+        super().__init__("Not logged in to the lobby, or the login expired or was revoked. Run `cap login`.")
 
 
 class Forbidden(LobbyError):
@@ -44,9 +40,11 @@ class LobbyClient:
         self.base_url = base_url
         self._http = httpx.Client(
             base_url=base_url,
-            cookies={"session": token},
-            headers={"User-Agent": f"community-ap-tools/{__version__}"},
-            # The lobby answers a request it refuses with a redirect, see `_check`
+            headers={
+                "Authorization": f"Bearer {token}",
+                "User-Agent": f"community-ap-tools/{__version__}",
+            },
+            # A redirect would be the lobby treating the tool as a browser, see `_check`
             follow_redirects=False,
             timeout=httpx.Timeout(30.0, read=300.0),
             transport=transport,
@@ -63,17 +61,16 @@ class LobbyClient:
 
     def _check(self, response: httpx.Response) -> None:
         path = response.url.path
-        # The lobby turns a refused request into a redirect: to the login page when not logged in.
-        # Anything else is an error on its side, or a refusal, and it puts the reason in a message
-        # for the browser session, which the tool shares, rather than in the response
+        # For a tool logged in with a token, the lobby answers a refusal or an error with its
+        # status and a message: 401 when the token doesn't work (any more), 403 when the account
+        # isn't allowed. A redirect is what a browser would get, so this lobby doesn't know tokens.
         if response.is_redirect:
             location = response.headers.get("location", "")
             if location.startswith("/auth/login"):
                 raise NotLoggedIn()
-            raise Forbidden(
-                f"The lobby refused {path}: either your account isn't allowed to do that, or something "
-                f"went wrong on the lobby. It shows why on the next page you open on {self.base_url} "
-                "in your browser."
+            raise LobbyError(
+                f"The lobby sent {path} elsewhere ({location or 'nowhere'}), as it would a browser: it "
+                "may not support logins from command line tools yet."
             )
         if response.status_code == 401:
             raise NotLoggedIn()
@@ -93,15 +90,21 @@ class LobbyClient:
         self._check(response)
         return response.json()
 
-    def check_login(self) -> None:
-        """Raises NotLoggedIn unless the token is still good."""
+    def check_login(self) -> str:
+        """Who the token logs in as. Raises NotLoggedIn unless it still works."""
+        username = self._get_json("/auth/cli/token").get("username")
+        return username if isinstance(username, str) and username else "?"
+
+    def revoke_token(self) -> bool:
+        """Logs the token out on the lobby. False if it had already expired or been revoked."""
         try:
-            response = self._http.get(f"/api/room/{_NO_ROOM}")
+            response = self._http.delete("/auth/cli/token")
         except httpx.HTTPError as e:
             raise LobbyError(f"Couldn't reach the lobby at {self.base_url}: {e}") from e
-        if response.status_code == 404:
-            return
+        if response.status_code in (401, 404):
+            return False
         self._check(response)
+        return True
 
     def room_info(self, room_id: str) -> dict[str, Any]:
         return self._get_json(f"/api/room/{room_id}")
