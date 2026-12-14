@@ -91,9 +91,11 @@ class Generation:
     """One Generate.py process."""
 
     def __init__(self, number: int, stage: Path, players_dir: Path, folder: Path, seed: int | None,
-                 limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER):
+                 limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER,
+                 progression_balancing: bool = True):
         self.number = number
         self.spoiler = spoiler
+        self.progression_balancing = progression_balancing
         self.limits_path = limits_path
         self.limited: list[dict[str, Any]] = []
         """Values the option limits changed, each with its game, option, value and applied value"""
@@ -149,6 +151,8 @@ class Generation:
         ]
         if self.seed is not None:
             cmd += ["--seed", str(self.seed)]
+        if not self.progression_balancing:
+            cmd.append("--skip_prog_balancing")
         return cmd
 
     def start(self) -> None:
@@ -306,6 +310,7 @@ class Generation:
             "status": self.status.value,
             "seed": self.seed,
             "spoiler": self.spoiler,
+            "progression_balancing": self.progression_balancing,
             "seed_name": self.seed_name,
             "returncode": self.returncode,
             "seconds": round(self.elapsed, 1),
@@ -381,7 +386,8 @@ class Batch:
 
 
 def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, seed: int | None,
-              limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER) -> Batch:
+              limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER,
+              progression_balancing: bool = True) -> Batch:
     """Generations for one run, each in its own folder under a new batch folder."""
     started = datetime.now()
     folder = batches_dir / started.strftime("%Y%m%d-%H%M%S")
@@ -398,6 +404,7 @@ def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, see
             seed=None if seed is None else seed + i,
             limits_path=limits_path,
             spoiler=spoiler,
+            progression_balancing=progression_balancing,
         )
         for i in range(count)
     ]

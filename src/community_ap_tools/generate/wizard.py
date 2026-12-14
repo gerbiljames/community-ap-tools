@@ -338,7 +338,7 @@ def _roms(stage_path: Path, games: set[str], rom_dir: Path) -> None:
 
 
 def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: ResolvedFiles, seed: int | None,
-              parallel: int, rom_dir: Path, spoiler: int) -> Batch:
+              parallel: int, rom_dir: Path, spoiler: int, progression_balancing: bool) -> Batch:
     ui.step(7, STEPS, "Generate")
     with ui.console.status("Loading Archipelago's worlds…"):
         prepared = pipeline.prepare_generation(staged.path, files, resolved.meta.path, resolved.limits_path)
@@ -355,8 +355,10 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
         ui.ok(f"Option limit: {escape(limit)}")
     _roms(staged.path, prepared.games, rom_dir)
 
+    if not progression_balancing:
+        ui.info("Progression balancing is off for these generations")
     batch = new_batch(staged.path, files.players_dir, files.run_dir / "generations", parallel, seed,
-                      prepared.limits_path, spoiler)
+                      prepared.limits_path, spoiler, progression_balancing)
     ui.info(f"Starting {ui.plural(parallel, 'generation')} [dim]({escape(str(batch.folder))})[/]")
     with view.LiveView() as on_update:
         run_batch(batch, on_update)
@@ -400,7 +402,8 @@ def _done(batch: Batch, room: dict[str, Any]) -> None:
 
 
 def run_wizard(community: CommunityFiles | None = None, seed: int | None = None, parallel: int | None = None,
-               branch: str | None = None, spoiler: int = DEFAULT_SPOILER, repo: str | None = None) -> int:
+               branch: str | None = None, spoiler: int = DEFAULT_SPOILER, repo: str | None = None,
+               progression_balancing: bool = True) -> int:
     config = Config.load()
     credentials = Credentials()
     ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room with any branch "
@@ -417,7 +420,8 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
             parallel = ask_parallel()
         staged = _stage(config, repo_url, branch, room)
         files = _download(client, room_id, config)
-        batch = _generate(staged, files, resolved, seed, parallel, Path(config.rom_dir), spoiler)
+        batch = _generate(staged, files, resolved, seed, parallel, Path(config.rom_dir), spoiler,
+                          progression_balancing)
         _done(batch, room)
         return 0
     except KeyboardInterrupt:

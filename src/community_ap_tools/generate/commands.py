@@ -108,6 +108,11 @@ _SPOILER = click.option(
     help="Spoiler level: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too. "
          "The playthrough adds time on big rooms.",
 )
+_NO_BALANCING = click.option(
+    "--no-progression-balancing", "no_balancing", is_flag=True,
+    help="Skip progression balancing for every player, whatever their YAML sets. Faster on big rooms, "
+         "but progression items can end up late.",
+)
 _REPO_FOR_RUN = click.option(
     "--repo", help="Git URL of Archipelago to generate with this time, instead of the saved one. Not saved: "
                    "`cap gen stage --repo` changes the saved one.",
@@ -130,13 +135,15 @@ def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits
 @_REPO_FOR_RUN
 @click.option("--branch", help="Branch of Archipelago to generate with, instead of asking. Not saved.")
 @_SPOILER
+@_NO_BALANCING
 @click.pass_context
 def gen(ctx: click.Context, meta_path: Path | None, limits_path: Path | None, no_limits: bool,
-        seed: int | None, parallel: int | None, repo: str | None, branch: str | None, spoiler: int) -> None:
+        seed: int | None, parallel: int | None, repo: str | None, branch: str | None, spoiler: int,
+        no_balancing: bool) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
         sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch, spoiler,
-                            repo))
+                            repo, progression_balancing=not no_balancing))
 
 
 @gen.command("stage")
@@ -193,6 +200,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 @_LIMITS
 @_NO_LIMITS
 @_SPOILER
+@_NO_BALANCING
 @_REPO_FOR_RUN
 @click.option("--branch", help="Branch to generate with this time, instead of the saved one. Not saved. "
                                "With --repo alone, that repository's default branch.")
@@ -203,8 +211,8 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
               help="Folder with the ROMs games like A Link to the Past need to generate. "
                    "Defaults to the roms folder in the tool's data folder.")
 def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None,
-            limits_path: Path | None, no_limits: bool, spoiler: int, repo: str | None, branch: str | None,
-            no_stage: bool, output: Path | None, rom_dir: Path | None) -> None:
+            limits_path: Path | None, no_limits: bool, spoiler: int, no_balancing: bool, repo: str | None,
+            branch: str | None, no_stage: bool, output: Path | None, rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
 
     With --parallel N, runs N generations at once, each with its own seed, and shows each one's
@@ -245,8 +253,10 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
             ui.info(f"Option limit: {escape(limit)}")
         _check_roms(staged_path, prepared.games, rom_dir or Path(config.rom_dir))
 
+        if no_balancing:
+            ui.info("Progression balancing is off for these generations")
         batch = new_batch(staged_path, files.players_dir, output or files.run_dir / "generations", parallel, seed,
-                          prepared.limits_path, spoiler)
+                          prepared.limits_path, spoiler, progression_balancing=not no_balancing)
         ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")
         with view.LiveView() as on_update:
             run_batch(batch, on_update)

@@ -545,3 +545,13 @@ def test_generations_write_the_spoiler_asked_for(tmp_path):
     full = new_batch(tmp_path, tmp_path, tmp_path / "b", 2, seed=None, spoiler=3)
     assert spoiler_of(full) == "3"
     assert all(g.to_dict()["spoiler"] == 3 for g in full.generations)
+
+
+def test_progression_balancing_can_be_skipped(tmp_path):
+    usual = new_batch(tmp_path, tmp_path, tmp_path / "a", 1, seed=None).generations[0]
+    assert "--skip_prog_balancing" not in usual.command()
+    assert usual.to_dict()["progression_balancing"] is True
+
+    skipped = new_batch(tmp_path, tmp_path, tmp_path / "b", 1, seed=None, progression_balancing=False).generations[0]
+    assert "--skip_prog_balancing" in skipped.command()
+    assert skipped.to_dict()["progression_balancing"] is False

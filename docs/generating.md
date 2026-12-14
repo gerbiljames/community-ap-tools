@@ -88,5 +88,6 @@ The lobby comes from the room's URL. A bare room ID uses the last lobby used.
 - **[Option limits](meta-and-limits.md#option-limits):** only the limits for the room's games apply. One naming an option the world doesn't have, or one that isn't a number, is left out with a warning.
 - **Options:**
   - the basic spoiler, without the playthrough, which adds time on big rooms. `--spoiler N` on `cap gen` or `cap gen run` picks another level: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too.
+  - progression balancing as each YAML sets it. `--no-progression-balancing` on `cap gen` or `cap gen run` skips it for every player, which is faster on big rooms, but progression items can end up late.
   - plando for bosses, items, connections and texts: Archipelago's default, plus items, which YAMLs in lobby rooms can use
   - everything else from the stage's `host.yaml` defaults, plus the ROM paths
