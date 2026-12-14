@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import time
-from collections import deque
 from contextlib import contextmanager
 from typing import Callable, Generator
 
 from rich.console import Console, Group
-from rich.live import Live
 from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
@@ -93,37 +90,6 @@ def spinner(message: str) -> Generator[Callable[[str], None]]:
                 status.update(f"[bold]{message}[/]\n  [dim]{escape(line[: console.width - 4])}[/]")
 
         yield update
-
-
-class LogTail:
-    """A live panel with the newest lines of a running process's output, and the time taken."""
-
-    def __init__(self, title: str, lines: int = 15):
-        self.title = title
-        self.lines: deque[str] = deque(maxlen=lines)
-        self.start = time.monotonic()
-        self._live = Live(self._render(), console=console, refresh_per_second=8, transient=True)
-
-    def _render(self) -> Panel:
-        elapsed = int(time.monotonic() - self.start)
-        body = Text("\n".join(line[: console.width - 6] for line in self.lines) or "Starting…", style="dim")
-        return Panel(
-            body,
-            title=f"[bold]{self.title}[/]",
-            subtitle=f"{elapsed // 60}m {elapsed % 60:02d}s",
-            border_style="cyan",
-        )
-
-    def add(self, line: str) -> None:
-        self.lines.append(line)
-        self._live.update(self._render())
-
-    def __enter__(self) -> LogTail:
-        self._live.__enter__()
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self._live.__exit__(*exc)
 
 
 def format_size(size: int) -> str:

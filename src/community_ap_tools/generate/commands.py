@@ -13,8 +13,9 @@ from .. import ui
 from ..config import Config, Credentials
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
 from ..lobby.rooms import parse_room_id
-from . import pipeline, stage
-from .wizard import run_wizard
+from . import pipeline, stage, view
+from .parallel import new_batch, run_batch
+from .wizard import MAX_PARALLEL, run_wizard
 
 
 def _client(config: Config) -> LobbyClient:
@@ -58,21 +59,25 @@ def _do_fetch(config: Config, client: LobbyClient, room_id: str) -> pipeline.Roo
 
 
 def _fail(e: Exception) -> click.ClickException:
-    if isinstance(e, pipeline.GenerationError):
-        tail = "\n".join(e.tail[-15:])
-        return click.ClickException(f"{e}\n{tail}\nFull log: {e.log_path}")
     return click.ClickException(str(e))
+
+
+_PARALLEL = click.option(
+    "--parallel", "-j", type=click.IntRange(1, MAX_PARALLEL),
+    help="How many generations to run at once, each with its own seed.",
+)
 
 
 @click.group("gen", invoke_without_command=True)
 @click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help="Meta file to use instead of the bundled Community AP one.")
-@click.option("--seed", type=int, help="Seed to generate with.")
+@click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
+@_PARALLEL
 @click.pass_context
-def gen(ctx: click.Context, meta_path: Path | None, seed: int | None) -> None:
+def gen(ctx: click.Context, meta_path: Path | None, seed: int | None, parallel: int | None) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(meta_path, seed))
+        sys.exit(run_wizard(meta_path, seed, parallel))
 
 
 @gen.command("stage")
@@ -106,14 +111,21 @@ def fetch_cmd(room: str) -> None:
 
 @gen.command("run")
 @click.argument("room")
-@click.option("--seed", type=int, help="Seed to generate with.")
+@click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
+@_PARALLEL
 @click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help="Meta file to use instead of the bundled Community AP one.")
 @click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
 @click.option("--output", type=click.Path(file_okay=False, path_type=Path),
-              help="Folder for the output zip. Defaults to the room's run folder.")
-def run_cmd(room: str, seed: int | None, meta_path: Path | None, no_stage: bool, output: Path | None) -> None:
-    """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID."""
+              help="Folder to put this run's generations in. Defaults to the room's run folder.")
+def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None, no_stage: bool,
+            output: Path | None) -> None:
+    """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
+
+    With --parallel N, runs N generations at once, each with its own seed, and shows each one's
+    progress, CPU and memory. The exit code is 0 if at least one succeeded.
+    """
+    parallel = parallel or 1
     config = Config.load()
     room_id = _room_id(room)
     try:
@@ -127,17 +139,23 @@ def run_cmd(room: str, seed: int | None, meta_path: Path | None, no_stage: bool,
                 staged_path = _do_stage(config).path
             files = _do_fetch(config, client, room_id)
 
-        pipeline.install_apworlds(staged_path, files.apworlds)
-        filtered = pipeline.prepare_meta(meta_path, pipeline.list_games(staged_path), files.players_dir)
+        filtered = pipeline.prepare_generation(staged_path, files, meta_path)
         for game, option in filtered.dropped_options:
             ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
 
-        output_dir = output or files.run_dir / "output"
-        ui.info("Generating…")
-        result = pipeline.generate(staged_path, files.players_dir, output_dir, files.run_dir / "generate.log",
-                                   seed, on_line=ui.output_line)
+        batch = new_batch(staged_path, files.players_dir, output or files.run_dir / "generations", parallel, seed)
+        ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")
+        with view.LiveView() as on_update:
+            run_batch(batch, on_update)
     except NotLoggedIn as e:
         raise click.ClickException(str(e)) from e
-    except (LobbyError, stage.StageError, pipeline.GenerationError) as e:
+    except (LobbyError, stage.StageError) as e:
         raise _fail(e) from e
-    ui.ok(f"Generated seed {result.seed or '?'} in {int(result.seconds)}s: {escape(str(result.output_zip))}")
+
+    view.print_summary(batch)
+    for g in batch.succeeded:
+        ui.ok(f"Generation {g.number}: seed {g.seed_name or '?'} in {view.duration(g.elapsed)}: "
+              f"{escape(str(g.output_zip))}")
+    ui.info(f"Record: {escape(str(batch.folder / 'generations.json'))}")
+    if not batch.succeeded:
+        raise click.ClickException(f"None of the {ui.plural(parallel, 'generation')} succeeded.")

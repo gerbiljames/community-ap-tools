@@ -1,0 +1,141 @@
+import json
+import os
+import sys
+import time
+
+import psutil
+import pytest
+from rich.console import Console
+
+from community_ap_tools.generate import view
+from community_ap_tools.generate.parallel import Status, new_batch, run_batch
+from community_ap_tools.generate.stage import venv_python
+
+# Stands in for Archipelago's Generate.py: uses CPU and memory in a child process, writes its
+# pid where the test can find it, then succeeds with an output zip, fails, or hangs, by seed
+CHILD = """
+import sys, time
+block = bytearray(60 * 1024 * 1024)
+for i in range(0, len(block), 4096):
+    block[i] = 1
+end = time.monotonic() + float(sys.argv[1])
+while time.monotonic() < end:
+    sum(range(10000))
+"""
+
+FAKE_GENERATE = f"""
+import argparse, os, subprocess, sys
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--outputpath")
+parser.add_argument("--seed", type=int)
+args, _ = parser.parse_known_args()
+
+child = subprocess.Popen([sys.executable, "-c", {CHILD!r}, "30" if args.seed == 99 else "1.5"])
+with open(os.path.join(args.outputpath, "pids"), "w") as f:
+    f.write(f"{{os.getpid()}} {{child.pid}}")
+print(f"Generating with seed {{args.seed}}", flush=True)
+child.wait()
+
+if args.seed % 2:
+    print("Something went wrong in a world", flush=True)
+    sys.exit(1)
+open(os.path.join(args.outputpath, f"AP_{{args.seed}}000.zip"), "w").close()
+print("Done. Enjoy.", flush=True)
+"""
+
+
+@pytest.fixture
+def fake_stage(tmp_path):
+    stage = tmp_path / "stage"
+    python = venv_python(stage)
+    python.parent.mkdir(parents=True)
+    os.symlink(sys.executable, python)
+    (stage / "Generate.py").write_text(FAKE_GENERATE)
+    players = tmp_path / "Players"
+    players.mkdir()
+    return stage, players
+
+
+def test_new_batch_gives_each_generation_a_seed_and_folder(tmp_path):
+    batch = new_batch(tmp_path / "stage", tmp_path / "Players", tmp_path / "batches", 3, seed=40)
+    assert [g.seed for g in batch.generations] == [40, 41, 42]
+    assert len({g.folder for g in batch.generations}) == 3
+    assert all(g.folder.parent == batch.folder for g in batch.generations)
+
+    random = new_batch(tmp_path / "stage", tmp_path / "Players", tmp_path / "batches", 2, seed=None)
+    assert [g.seed for g in random.generations] == [None, None]
+    assert random.folder != batch.folder
+
+
+def test_batch_tracks_results_cpu_and_memory(fake_stage, tmp_path):
+    stage, players = fake_stage
+    updates = []
+    batch = new_batch(stage, players, tmp_path / "batches", 3, seed=10)  # seeds 10, 11, 12
+
+    run_batch(batch, lambda b: updates.append([g.status for g in b.generations]))
+
+    assert [g.status for g in batch.generations] == [Status.SUCCEEDED, Status.FAILED, Status.SUCCEEDED]
+    assert [Status.RUNNING] * 3 in updates
+    first, failed, _ = batch.generations
+    assert first.seed_name == "10000"
+    assert first.output_zip == first.folder / "AP_10000.zip"
+    assert failed.returncode == 1 and failed.output_zip is None
+    assert "Something went wrong in a world" in failed.tail
+
+    for g in batch.generations:
+        # The 60 MB the child process holds count towards its generation
+        assert g.usage.peak_rss > 60 * 1024 * 1024
+        assert g.usage.cpu_seconds > 0.5
+        assert g.usage.peak_cpu_percent > 30
+        assert g.log_path.read_text().startswith(f"Generating with seed {g.seed}")
+
+    assert batch.system.memory_total > 0
+    record = json.loads((batch.folder / "generations.json").read_text())
+    assert [r["status"] for r in record["generations"]] == ["succeeded", "failed", "succeeded"]
+    assert record["generations"][0]["peak_rss_bytes"] == first.usage.peak_rss
+    assert record["generations"][0]["seed_name"] == "10000"
+
+
+def test_ctrl_c_stops_every_process(fake_stage, tmp_path):
+    stage, players = fake_stage
+    batch = new_batch(stage, players, tmp_path / "batches", 2, seed=98)  # 99 runs for 30 seconds
+
+    def interrupt_once_started(b):
+        if all((g.folder / "pids").exists() for g in b.generations) and b.generations[0].done:
+            raise KeyboardInterrupt
+
+    start = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        run_batch(batch, interrupt_once_started)
+    assert time.monotonic() - start < 20
+
+    assert batch.generations[0].status == Status.SUCCEEDED
+    hanging = batch.generations[1]
+    assert hanging.status == Status.CANCELLED
+    for pid in map(int, (hanging.folder / "pids").read_text().split()):
+        assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    record = json.loads((batch.folder / "generations.json").read_text())
+    assert [r["status"] for r in record["generations"]] == ["succeeded", "cancelled"]
+
+
+def test_views_render(fake_stage, tmp_path):
+    stage, players = fake_stage
+    batch = new_batch(stage, players, tmp_path / "batches", 2, seed=20)
+    run_batch(batch)
+
+    console = Console(record=True, width=120)
+    console.print(view.render(batch))
+    console.print(view.summary_table(batch))
+    text = console.export_text()
+    assert "20000" in text and "Peak RAM" in text and "System" in text
+
+    single = new_batch(stage, players, tmp_path / "batches", 1, seed=30)
+    run_batch(single)
+    console.print(view.render(single))
+    assert "Done. Enjoy." in console.export_text()
+
+
+@pytest.mark.parametrize("seconds,text", [(5, "0:05"), (65, "1:05"), (3725, "1:02:05")])
+def test_duration(seconds, text):
+    assert view.duration(seconds) == text

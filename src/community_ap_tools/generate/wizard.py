@@ -23,7 +23,8 @@ from ..config import Config, Credentials, normalize_lobby_url
 from ..lobby.auth import LoginError, LoginFlow
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
 from ..lobby.rooms import parse_room_id
-from . import pipeline, stage
+from . import pipeline, stage, view
+from .parallel import Batch, new_batch, run_batch
 
 STEPS = 8
 
@@ -177,6 +178,32 @@ def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path 
     return info
 
 
+MAX_PARALLEL = 64
+
+
+def ask_parallel(default: int = 1) -> int:
+    import psutil
+
+    cores = psutil.cpu_count() or 1
+    memory = ui.format_size(psutil.virtual_memory().total)
+
+    def valid(text: str) -> bool | str:
+        if text.strip().isdigit() and 1 <= int(text) <= MAX_PARALLEL:
+            return True
+        return f"Enter a number from 1 to {MAX_PARALLEL}"
+
+    answer = _ask(questionary.text(
+        "How many generations to run in parallel?",
+        default=str(default),
+        instruction=f"(each gets its own seed; this machine has {cores} cores and {memory} of RAM)",
+        validate=valid,
+    ))
+    count = int(answer)
+    if count > cores:
+        ui.warn(f"That's more generations than this machine has cores ({cores}), so each will be slower.")
+    return count
+
+
 def _stage(config: Config) -> stage.StageInfo:
     ui.step(5, STEPS, "Archipelago")
     stage_dir = Path(config.stage_dir)
@@ -219,62 +246,66 @@ def _download(client: LobbyClient, room_id: str, config: Config) -> pipeline.Roo
     return files
 
 
-def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Path | None, seed: int | None):
+def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Path | None, seed: int | None,
+              parallel: int) -> Batch:
     ui.step(7, STEPS, "Generate")
-    pipeline.install_apworlds(staged.path, files.apworlds)
     with ui.console.status("Loading Archipelago's worlds…"):
-        games = pipeline.list_games(staged.path)
-    filtered = pipeline.prepare_meta(meta_path, games, files.players_dir)
+        filtered = pipeline.prepare_generation(staged.path, files, meta_path)
     game_sections = [s for s in filtered.meta if s not in ("meta_description", None)]
     ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the installed games)[/]")
     if filtered.dropped_options:
         listed = ", ".join(f"{g}: {o}" for g, o in filtered.dropped_options)
         ui.warn(f"Left out meta options these worlds don't have: {escape(listed)}")
 
-    output_dir = files.run_dir / "output"
-    log_path = files.run_dir / "generate.log"
-    with ui.LogTail("Generate.py") as tail:
-        result = pipeline.generate(staged.path, files.players_dir, output_dir, log_path, seed, tail.add)
-    return result
+    batch = new_batch(staged.path, files.players_dir, files.run_dir / "generations", parallel, seed)
+    ui.info(f"Starting {ui.plural(parallel, 'generation')} [dim]({escape(str(batch.folder))})[/]")
+    with view.LiveView() as on_update:
+        run_batch(batch, on_update)
+    view.print_summary(batch)
+    if not batch.succeeded:
+        raise pipeline.GenerationError(
+            f"None of the {ui.plural(parallel, 'generation')} succeeded. Logs are in {batch.folder}"
+        )
+    return batch
 
 
-def _done(result: pipeline.GenerationResult, room: dict[str, Any]) -> None:
+def _done(batch: Batch, room: dict[str, Any]) -> None:
     ui.step(8, STEPS, "Done")
-    minutes, seconds = divmod(int(result.seconds), 60)
     grid = Table.grid(padding=(0, 2))
     grid.add_column()
     # Paths are folded onto more lines rather than cut short, so they can still be copied
     grid.add_column(overflow="fold")
     grid.add_row("[dim]Room[/]", f"[bold]{escape(str(room.get('name', '?')))}[/]")
-    grid.add_row("[dim]Seed name[/]", result.seed or "?")
-    grid.add_row("[dim]Output[/]", escape(str(result.output_zip)))
-    grid.add_row("[dim]Spoiler[/]", "inside the output zip")
-    grid.add_row("[dim]Log[/]", escape(str(result.log_path)))
-    grid.add_row("[dim]Took[/]", f"{minutes}m {seconds:02d}s")
+    succeeded = batch.succeeded
+    grid.add_row("[dim]Succeeded[/]", f"{len(succeeded)} of {len(batch.generations)}")
+    for g in succeeded:
+        grid.add_row(f"[dim]#{g.number} ({view.duration(g.elapsed)})[/]", escape(str(g.output_zip)))
+    grid.add_row("[dim]Spoiler[/]", "inside each output zip")
+    grid.add_row("[dim]Record[/]", escape(str(batch.folder / "generations.json")))
     ui.console.print(Panel(grid, title="[bold green]Generated[/]", border_style="green", expand=False))
 
     if sys.stdin.isatty() and _ask(questionary.confirm("Open the output folder?", default=False)):
         opener = {"darwin": "open", "win32": "explorer"}.get(sys.platform, "xdg-open")
-        subprocess.Popen([opener, str(result.output_zip.parent)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen([opener, str(batch.folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def run_wizard(meta_path: Path | None = None, seed: int | None = None) -> int:
+def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel: int | None = None) -> int:
     config = Config.load()
     credentials = Credentials()
     ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room on the "
                                f"{escape(config.branch)} branch of Archipelago[/]", border_style="cyan"))
     client: LobbyClient | None = None
-    log_path: Path | None = None
     try:
         _preflight()
         client = _lobby(config, credentials)
         room_id = _pick_room(client)
         room = _summary(client, room_id, config, meta_path)
+        if parallel is None:
+            parallel = ask_parallel()
         staged = _stage(config)
         files = _download(client, room_id, config)
-        log_path = files.run_dir / "generate.log"
-        result = _generate(staged, files, meta_path, seed)
-        _done(result, room)
+        batch = _generate(staged, files, meta_path, seed, parallel)
+        _done(batch, room)
         return 0
     except KeyboardInterrupt:
         ui.console.print()
@@ -291,10 +322,10 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None) -> int:
         ui.error_panel("Login failed", str(e))
         return 1
     except pipeline.GenerationError as e:
-        ui.error_panel("Generation failed", str(e), e.tail, hint=f"Full log: {e.log_path}")
+        ui.error_panel("Generation failed", str(e))
         return 1
     except (LobbyError, stage.StageError) as e:
-        ui.error_panel("Something went wrong", str(e), hint=f"Log: {log_path}" if log_path else None)
+        ui.error_panel("Something went wrong", str(e))
         return 1
     finally:
         if client:

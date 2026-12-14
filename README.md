@@ -31,11 +31,35 @@ cap
 1. **Tools:** checks that git and uv are installed.
 2. **Lobby:** asks for the lobby URL the first time. If you aren't logged in, it logs you in with Discord in your browser.
 3. **Room:** lobby admins pick the room from a list of open and recently closed rooms. Anyone else pastes the room's URL.
-4. **Check:** shows the room's games and YAML count, and warns about anything odd, then asks you to confirm.
+4. **Check:** shows the room's games and YAML count, and warns about anything odd, then asks you to confirm. It also asks how many generations to run in parallel (see below).
 5. **Archipelago:** clones the `community-ap` branch, or updates it to its newest commit, and installs its dependencies into a Python env.
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby.
-7. **Generate:** puts the apworlds in `custom_worlds`, writes the meta file, and runs `Generate.py`, showing its output as it goes.
-8. **Done:** shows where the output zip is. The spoiler is inside the zip.
+7. **Generate:** puts the apworlds in `custom_worlds`, writes the meta file, and runs the generations, showing each one's progress, CPU and memory.
+8. **Done:** shows where each output zip is. The spoiler is inside each zip.
+
+### Several generations at once
+
+A big room can take a long time to generate, and some seeds fail. So `cap` can run several generations at once, each with its own seed, and you keep whichever you want. Answer the wizard's question, or pass `--parallel N` (`-j N`) to `cap gen` or `cap gen run`. With `--seed S`, the generations use seeds S, S+1, S+2, and so on. Otherwise each gets a random seed.
+
+While they run, a live table shows each generation's:
+
+- status and elapsed time
+- current CPU and memory
+- peak memory
+- latest line of output
+
+A line above the table shows the whole machine's CPU and RAM.
+
+CPU is per core, as in `top`: 100% means one core fully used. The CPU and memory figures cover each generation's whole process tree.
+
+When they finish, a summary shows each generation's result, time, peak memory, average and peak CPU, and CPU time. Without a terminal, for example in a script or CI, `cap gen run` prints a line when each generation finishes, and a progress line every 30 seconds.
+
+Each run goes in its own folder, `runs/<room id>/generations/<date-time>/`, with this inside:
+
+- `gen-N/`: each generation's output zip and `generate.log`
+- `generations.json`: the record of the run, with each generation's result, seed, time, peak memory and CPU. It's written even if the run is stopped with Ctrl-C.
+
+Ctrl-C stops every generation, along with any processes they started. `cap gen run` exits with 0 if at least one generation succeeded.
 
 ### Without the wizard
 
@@ -45,7 +69,7 @@ The same steps are available one at a time, for scripts:
 cap login --lobby-url https://lobby.example.com   # log in with Discord, through the browser
 cap gen stage                                     # clone or update Archipelago, install its dependencies
 cap gen fetch <room URL or ID>                    # download the room's YAMLs and apworlds
-cap gen run <room URL or ID> [--seed N] [--meta FILE] [--no-stage] [--output DIR]
+cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--no-stage] [--output DIR]
 cap logout
 ```
 
@@ -75,7 +99,7 @@ cap logout
 | Settings (`config.json`) | `~/.config/community-ap-tools/` |
 | Login tokens (`credentials.json`, mode 600) | `~/.config/community-ap-tools/` |
 | Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/archipelago/` |
-| Each room's YAMLs, apworlds, output and `generate.log` | `~/.local/share/community-ap-tools/runs/<room id>/` |
+| Each room's YAMLs, apworlds and generations | `~/.local/share/community-ap-tools/runs/<room id>/` |
 
 The checkout belongs to the tool. Every update resets it to the branch on the remote, so anything edited in it by hand is lost. Set `CAP_CONFIG_DIR` and `CAP_DATA_DIR` to use other folders.
 

@@ -1,0 +1,364 @@
+"""Running several generations of a room at once, and tracking each one's CPU and memory.
+
+Each generation is its own Generate.py process with its own seed, output folder and log. While
+they run, the CPU and memory of each one's whole process tree is sampled, so that the summary
+can say how heavy the room is to generate.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Callable
+
+import psutil
+
+from .stage import venv_python
+
+# The plando the lobby's generator allows, see gen_wq.py in Archipelago-lobby
+PLANDO = "bosses,items,connections,texts"
+
+SAMPLE_INTERVAL = 0.5
+
+_SEED_FROM_ZIP = re.compile(r"^AP_(\d+)\.zip$")
+
+
+class Status(str, Enum):
+    WAITING = "waiting"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+@dataclass
+class Usage:
+    """CPU and memory of one generation's process tree, sampled while it runs."""
+
+    rss: int = 0
+    peak_rss: int = 0
+    cpu_percent: float = 0.0
+    peak_cpu_percent: float = 0.0
+    cpu_seconds: float = 0.0
+    _cpu_percent_total: float = 0.0
+    _samples: int = 0
+
+    @property
+    def avg_cpu_percent(self) -> float:
+        return self._cpu_percent_total / self._samples if self._samples else 0.0
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "peak_rss_bytes": self.peak_rss,
+            "avg_cpu_percent": round(self.avg_cpu_percent, 1),
+            "peak_cpu_percent": round(self.peak_cpu_percent, 1),
+            "cpu_seconds": round(self.cpu_seconds, 1),
+        }
+
+
+@dataclass
+class SystemUsage:
+    cpu_percent: float = 0.0
+    memory_used: int = 0
+    memory_total: int = 0
+    cpu_count: int = field(default_factory=lambda: os.cpu_count() or 1)
+
+    @property
+    def memory_percent(self) -> float:
+        return 100 * self.memory_used / self.memory_total if self.memory_total else 0.0
+
+
+class Generation:
+    """One Generate.py process."""
+
+    def __init__(self, number: int, stage: Path, players_dir: Path, folder: Path, seed: int | None):
+        self.number = number
+        self.stage = stage
+        self.players_dir = players_dir
+        self.folder = folder
+        self.seed = seed
+        self.log_path = folder / "generate.log"
+        self.status = Status.WAITING
+        self.returncode: int | None = None
+        self.output_zip: Path | None = None
+        self.seed_name: str | None = None
+        self.started: float | None = None
+        self.ended: float | None = None
+        self.usage = Usage()
+        self.tail: deque[str] = deque(maxlen=30)
+        self._proc: subprocess.Popen[str] | None = None
+        self._reader: threading.Thread | None = None
+        # One psutil.Process per pid, kept so that cpu_percent() measures since the last sample
+        self._tracked: dict[int, psutil.Process] = {}
+        # Each process's CPU time when last seen, so that time from finished children still counts
+        self._cpu_by_pid: dict[int, float] = {}
+
+    @property
+    def elapsed(self) -> float:
+        if self.started is None:
+            return 0.0
+        return (self.ended or time.monotonic()) - self.started
+
+    @property
+    def last_line(self) -> str:
+        return self.tail[-1] if self.tail else ""
+
+    @property
+    def done(self) -> bool:
+        return self.status in (Status.SUCCEEDED, Status.FAILED, Status.CANCELLED)
+
+    def command(self) -> list[str]:
+        cmd = [
+            str(venv_python(self.stage)),
+            "Generate.py",
+            "--player_files_path", str(self.players_dir),
+            "--meta_file_path", str(self.players_dir / "meta.yaml"),
+            "--outputpath", str(self.folder),
+            "--spoiler", "1",
+            "--plando", PLANDO,
+        ]
+        if self.seed is not None:
+            cmd += ["--seed", str(self.seed)]
+        return cmd
+
+    def start(self) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        self._proc = subprocess.Popen(
+            self.command(),
+            cwd=self.stage,
+            env=env,
+            # No stdin: anything in Archipelago that asks a question fails instead of waiting forever
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            # Its own process group, so that stopping it stops anything it started too
+            start_new_session=True,
+        )
+        self.started = time.monotonic()
+        self.status = Status.RUNNING
+        self._reader = threading.Thread(target=self._read_output, daemon=True)
+        self._reader.start()
+
+    def _read_output(self) -> None:
+        assert self._proc and self._proc.stdout
+        with self.log_path.open("w") as log:
+            for line in self._proc.stdout:
+                log.write(line)
+                log.flush()
+                line = line.rstrip()
+                if line:
+                    self.tail.append(line)
+
+    def sample(self) -> None:
+        """Measures the CPU and memory of the process and everything it started."""
+        if not self._proc or self.status != Status.RUNNING:
+            return
+        try:
+            root = self._tracked.setdefault(self._proc.pid, psutil.Process(self._proc.pid))
+            processes = [root, *root.children(recursive=True)]
+        except psutil.Error:
+            return
+
+        rss = 0
+        cpu_percent = 0.0
+        for proc in processes:
+            proc = self._tracked.setdefault(proc.pid, proc)
+            try:
+                with proc.oneshot():
+                    rss += proc.memory_info().rss
+                    cpu_percent += proc.cpu_percent(None)
+                    times = proc.cpu_times()
+                    self._cpu_by_pid[proc.pid] = times.user + times.system
+            except psutil.Error:
+                continue
+
+        usage = self.usage
+        usage.rss = rss
+        usage.peak_rss = max(usage.peak_rss, rss)
+        usage.cpu_percent = cpu_percent
+        usage.peak_cpu_percent = max(usage.peak_cpu_percent, cpu_percent)
+        usage.cpu_seconds = sum(self._cpu_by_pid.values())
+        # The first cpu_percent() of a process is always 0, so it doesn't count towards the average
+        if self.elapsed > SAMPLE_INTERVAL:
+            usage._cpu_percent_total += cpu_percent
+            usage._samples += 1
+
+    def poll(self) -> None:
+        """Updates the status once the process has finished and all its output was read."""
+        if not self._proc or self.status != Status.RUNNING:
+            return
+        if self._proc.poll() is None:
+            return
+        if self._reader:
+            self._reader.join()
+        self.ended = time.monotonic()
+        self.returncode = self._proc.returncode
+        self.usage.rss = 0
+        self.usage.cpu_percent = 0.0
+        zips = sorted(self.folder.glob("AP_*.zip"), key=lambda p: p.stat().st_mtime)
+        if self.returncode == 0 and zips:
+            self.status = Status.SUCCEEDED
+            self.output_zip = zips[-1]
+            match = _SEED_FROM_ZIP.match(self.output_zip.name)
+            self.seed_name = match.group(1) if match else None
+        else:
+            self.status = Status.FAILED
+            if self.returncode == 0:
+                self.tail.append("Generate.py finished but wrote no output zip")
+
+    def stop(self, grace: float = 5.0) -> None:
+        """Stops the process and everything it started."""
+        if not self._proc or self.status != Status.RUNNING:
+            if self.status == Status.WAITING:
+                self.status = Status.CANCELLED
+            return
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+            try:
+                os.killpg(self._proc.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                self._proc.wait(wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if self._reader:
+            self._reader.join(5)
+        self.ended = time.monotonic()
+        self.returncode = self._proc.returncode
+        self.status = Status.CANCELLED
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "number": self.number,
+            "status": self.status.value,
+            "seed": self.seed,
+            "seed_name": self.seed_name,
+            "returncode": self.returncode,
+            "seconds": round(self.elapsed, 1),
+            "output_zip": str(self.output_zip) if self.output_zip else None,
+            "log": str(self.log_path),
+            **self.usage.to_dict(),
+        }
+
+
+@dataclass
+class Batch:
+    """Generations of a room started together."""
+
+    folder: Path
+    generations: list[Generation]
+    started_at: str
+    system: SystemUsage = field(default_factory=SystemUsage)
+    peak_system_memory: int = 0
+
+    @property
+    def succeeded(self) -> list[Generation]:
+        return [g for g in self.generations if g.status == Status.SUCCEEDED]
+
+    @property
+    def running(self) -> list[Generation]:
+        return [g for g in self.generations if g.status == Status.RUNNING]
+
+    @property
+    def done(self) -> bool:
+        return all(g.done for g in self.generations)
+
+    def write_record(self) -> Path:
+        path = self.folder / "generations.json"
+        record = {
+            "started_at": self.started_at,
+            "cpu_count": self.system.cpu_count,
+            "memory_total_bytes": self.system.memory_total,
+            "peak_system_memory_used_bytes": self.peak_system_memory,
+            "generations": [g.to_dict() for g in self.generations],
+        }
+        path.write_text(json.dumps(record, indent=2) + "\n")
+        return path
+
+
+def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, seed: int | None) -> Batch:
+    """Generations for one run, each in its own folder under a new batch folder."""
+    started = datetime.now()
+    folder = batches_dir / started.strftime("%Y%m%d-%H%M%S")
+    suffix = 1
+    while folder.exists():
+        suffix += 1
+        folder = batches_dir / f"{started.strftime('%Y%m%d-%H%M%S')}-{suffix}"
+    generations = [
+        Generation(
+            number=i + 1,
+            stage=stage,
+            players_dir=players_dir,
+            folder=folder / f"gen-{i + 1}",
+            seed=None if seed is None else seed + i,
+        )
+        for i in range(count)
+    ]
+    folder.mkdir(parents=True)
+    return Batch(folder=folder, generations=generations, started_at=started.isoformat(timespec="seconds"))
+
+
+def _sample_system(batch: Batch) -> None:
+    memory = psutil.virtual_memory()
+    batch.system.cpu_percent = psutil.cpu_percent(None)
+    batch.system.memory_used = memory.total - memory.available
+    batch.system.memory_total = memory.total
+    batch.peak_system_memory = max(batch.peak_system_memory, batch.system.memory_used)
+
+
+def run_batch(batch: Batch, on_update: Callable[[Batch], None] | None = None) -> Batch:
+    """Runs every generation of the batch at once and samples them until all have finished.
+
+    On Ctrl-C, stops them all before letting the KeyboardInterrupt through. The record of the
+    batch is written in the batch's folder either way.
+    """
+    psutil.cpu_percent(None)  # The first call only starts the measurement
+    try:
+        for generation in batch.generations:
+            generation.start()
+        while not batch.done:
+            _sample_system(batch)
+            for generation in batch.generations:
+                generation.sample()
+                generation.poll()
+            if on_update:
+                on_update(batch)
+            if not batch.done:
+                time.sleep(SAMPLE_INTERVAL)
+    except BaseException:
+        for generation in batch.generations:
+            generation.stop()
+        raise
+    finally:
+        batch.write_record()
+    if on_update:
+        on_update(batch)
+    return batch
+
+
+def ensure_host_yaml(stage: Path) -> None:
+    """Creates the stage's host.yaml, so that generations starting together don't all write it."""
+    if (stage / "host.yaml").exists():
+        return
+    subprocess.run(
+        [str(venv_python(stage)), "-c", "import settings; settings.get_settings()"],
+        cwd=stage,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
