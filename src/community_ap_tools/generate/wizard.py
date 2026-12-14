@@ -17,10 +17,10 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .. import ui
-from ..config import DEFAULT_BRANCH, Config, Credentials, normalize_lobby_url
+from ..config import DEFAULT_BRANCH, Config, Credentials
 from ..lobby.auth import LoginError, LoginFlow
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
-from ..lobby.rooms import parse_room_id
+from ..lobby.rooms import RoomRef, parse_room
 from . import pipeline, roms, stage, view
 from .parallel import Batch, new_batch, run_batch
 
@@ -66,26 +66,46 @@ def _preflight() -> None:
     ui.ok(f"Python {stage.PYTHON_VERSION} [dim]is installed by uv for the stage if needed[/]")
 
 
-def _lobby(config: Config, credentials: Credentials) -> LobbyClient:
-    ui.step(2, STEPS, "Lobby")
-    while not config.lobby_url:
-        url = normalize_lobby_url(_ask(questionary.text(
-            "Lobby URL:",
-            instruction="(for example https://lobby.example.com)",
-            validate=lambda v: bool(v.strip()) or "Enter the lobby's URL",
+def _pick_room(config: Config) -> RoomRef:
+    """Asks for the room. Its URL says which lobby it's on, so there's no separate lobby question."""
+    ui.step(2, STEPS, "Room")
+    saved_lobby = config.lobby_url
+
+    def valid(text: str) -> bool | str:
+        try:
+            room = parse_room(text)
+        except ValueError as e:
+            return str(e)
+        if not room.lobby_url and not saved_lobby:
+            return "Paste the room's whole URL, so that the tool knows which lobby it's on"
+        return True
+
+    while True:
+        room = parse_room(_ask(questionary.text(
+            "Room URL:",
+            instruction="(copy it from your browser on the room's page)",
+            validate=valid,
         )))
+        lobby_url = room.lobby_url or saved_lobby
+        assert lobby_url
         with ui.console.status("Checking the lobby…"):
-            problem = check_reachable(url)
+            problem = check_reachable(lobby_url)
         if problem:
             ui.fail(escape(problem))
             continue
-        config.lobby_url = url
-        config.save()
-    ui.info(f"Lobby: [bold]{escape(config.lobby_url)}[/] [dim](change with `cap login --lobby-url …`)[/]")
+        ui.info(f"Lobby: [bold]{escape(lobby_url)}[/]")
+        if config.lobby_url != lobby_url:
+            # Remembered so that a bare room ID works next time
+            config.lobby_url = lobby_url
+            config.save()
+        return RoomRef(room_id=room.room_id, lobby_url=lobby_url)
 
-    credential = credentials.get(config.lobby_url)
+
+def _login(lobby_url: str, credentials: Credentials) -> LobbyClient:
+    ui.step(3, STEPS, "Log in")
+    credential = credentials.get(lobby_url)
     if credential:
-        client = LobbyClient(config.lobby_url, credential.token)
+        client = LobbyClient(lobby_url, credential.token)
         try:
             client.check_login()
             ui.ok(f"Logged in as [bold]{escape(credential.username)}[/]")
@@ -96,25 +116,8 @@ def _lobby(config: Config, credentials: Credentials) -> LobbyClient:
 
     if not _ask(questionary.confirm("Log in with Discord now?", default=True)):
         raise Cancelled("A login is needed to download the room's YAMLs.")
-    token = login_interactive(config.lobby_url, credentials)
-    return LobbyClient(config.lobby_url, token)
-
-
-def _pick_room() -> str:
-    ui.step(3, STEPS, "Room")
-
-    def valid(text: str) -> bool | str:
-        try:
-            parse_room_id(text)
-            return True
-        except ValueError as e:
-            return str(e)
-
-    return parse_room_id(_ask(questionary.text(
-        "Room URL or ID:",
-        instruction="(copy it from the room's page on the lobby)",
-        validate=valid,
-    )))
+    token = login_interactive(lobby_url, credentials)
+    return LobbyClient(lobby_url, token)
 
 
 def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
@@ -355,8 +358,9 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel:
     client: LobbyClient | None = None
     try:
         _preflight()
-        client = _lobby(config, credentials)
-        room_id = _pick_room()
+        ref = _pick_room(config)
+        room_id = ref.room_id
+        client = _login(ref.lobby_url or "", credentials)
         room, branch = _summary(client, room_id, config, meta_path, branch)
         if parallel is None:
             parallel = ask_parallel()

@@ -12,26 +12,32 @@ from rich.markup import escape
 from .. import ui
 from ..config import Config, Credentials
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
-from ..lobby.rooms import parse_room_id
+from ..lobby.rooms import RoomRef, parse_room
 from . import pipeline, roms, stage, view
 from .parallel import new_batch, run_batch
 from .wizard import MAX_PARALLEL, run_wizard
 
 
-def _client(config: Config) -> LobbyClient:
-    if not config.lobby_url:
-        raise click.ClickException("No lobby set up yet. Run `cap login --lobby-url URL` first.")
-    credential = Credentials().get(config.lobby_url)
-    if not credential:
-        raise click.ClickException(f"Not logged in to {config.lobby_url}. Run `cap login` first.")
-    return LobbyClient(config.lobby_url, credential.token)
-
-
-def _room_id(text: str) -> str:
+def _room(text: str, config: Config) -> RoomRef:
+    """The room and its lobby: from the room's URL, or the last lobby used for a bare room ID."""
     try:
-        return parse_room_id(text)
+        room = parse_room(text)
     except ValueError as e:
         raise click.BadParameter(str(e)) from e
+    lobby_url = room.lobby_url or config.lobby_url
+    if not lobby_url:
+        raise click.BadParameter("Give the room's whole URL, so that the tool knows which lobby it's on.")
+    if config.lobby_url != lobby_url:
+        config.lobby_url = lobby_url
+        config.save()
+    return RoomRef(room_id=room.room_id, lobby_url=lobby_url)
+
+
+def _client(lobby_url: str) -> LobbyClient:
+    credential = Credentials().get(lobby_url)
+    if not credential:
+        raise click.ClickException(f"Not logged in to {lobby_url}. Run `cap login {lobby_url}` first.")
+    return LobbyClient(lobby_url, credential.token)
 
 
 def _do_stage(config: Config) -> stage.StageInfo:
@@ -103,9 +109,10 @@ def stage_cmd(repo: str | None, branch: str | None) -> None:
 def fetch_cmd(room: str) -> None:
     """Download a room's YAMLs and apworlds. ROOM is the room's URL or ID."""
     config = Config.load()
-    room_id = _room_id(room)
+    ref = _room(room, config)
+    room_id = ref.room_id
     try:
-        with _client(config) as client:
+        with _client(ref.lobby_url or "") as client:
             _do_fetch(config, client, room_id)
     except LobbyError as e:
         raise _fail(e) from e
@@ -146,9 +153,10 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
     """
     parallel = parallel or 1
     config = Config.load()
-    room_id = _room_id(room)
+    ref = _room(room, config)
+    room_id = ref.room_id
     try:
-        with _client(config) as client:
+        with _client(ref.lobby_url or "") as client:
             client.check_login()
             if no_stage:
                 if not stage.venv_python(Path(config.stage_dir)).exists():

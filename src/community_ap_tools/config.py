@@ -6,6 +6,7 @@ import json
 import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import platformdirs
 
@@ -43,7 +44,10 @@ class Config:
         except FileNotFoundError:
             return cls()
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in raw.items() if k in known})
+        config = cls(**{k: v for k, v in raw.items() if k in known})
+        if config.lobby_url:
+            config.lobby_url = normalize_lobby_url(config.lobby_url)
+        return config
 
     def save(self) -> None:
         path = self.path()
@@ -58,10 +62,14 @@ class Credential:
 
 
 def normalize_lobby_url(url: str) -> str:
-    url = url.strip().rstrip("/")
+    """Just the lobby's address, such as https://lobby.example.com, from any URL on the lobby.
+
+    The lobby is served from the root of its site, so a room page's URL works too."""
+    url = url.strip()
     if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
+        url = "https://" + url.lstrip("/")
+    split = urlsplit(url)
+    return urlunsplit((split.scheme, split.netloc.lower(), "", "", ""))
 
 
 class Credentials:

@@ -23,15 +23,20 @@ def app(ctx: click.Context) -> None:
 
 
 @app.command()
-@click.option("--lobby-url", help="The lobby to log in to. Saved for later runs.")
-def login(lobby_url: str | None) -> None:
-    """Log in to the lobby with Discord, through your browser."""
+@click.argument("url", required=False)
+@click.option("--lobby-url", "lobby_option", metavar="URL", help="Same as URL.")
+def login(url: str | None, lobby_option: str | None) -> None:
+    """Log in to a lobby with Discord, through your browser.
+
+    URL is the lobby, or any page on it such as a room's. Without it, logs in to the last lobby used.
+    """
     config = Config.load()
-    if lobby_url:
-        config.lobby_url = normalize_lobby_url(lobby_url)
+    url = url or lobby_option
+    if url:
+        config.lobby_url = normalize_lobby_url(url)
         config.save()
     elif not config.lobby_url:
-        config.lobby_url = normalize_lobby_url(click.prompt("Lobby URL"))
+        config.lobby_url = normalize_lobby_url(click.prompt("Lobby URL (or a room's URL)"))
         config.save()
     try:
         login_interactive(config.lobby_url, Credentials())

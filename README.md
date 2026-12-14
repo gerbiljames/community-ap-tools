@@ -29,8 +29,8 @@ cap
 `cap` walks you through generating a room step by step. Each question has a default, so pressing Enter all the way through generates the room the usual way:
 
 1. **Tools:** checks that git and uv are installed.
-2. **Lobby:** asks for the lobby URL the first time. If you aren't logged in, it logs you in with Discord in your browser.
-3. **Room:** asks for the room's URL (or just its ID), copied from the room's page on the lobby.
+2. **Room:** asks for the room's URL, copied from your browser on the room's page. The URL says which lobby the room is on, so there's no lobby question. Once a lobby has been used, the room's ID alone works too.
+3. **Log in:** if you aren't logged in to that lobby, logs you in with Discord in your browser.
 4. **Check:**
    - Asks which branch of Archipelago to generate with. It defaults to `community-ap`, and branch names complete as you type.
    - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.
@@ -86,12 +86,14 @@ Generations run with Archipelago's file picker turned off, so a missing file fai
 The same steps are available one at a time, for scripts:
 
 ```sh
-cap login --lobby-url https://lobby.example.com   # log in with Discord, through the browser
+cap login <room URL or lobby URL>                 # log in with Discord, through the browser
 cap gen stage                                     # clone or update Archipelago, install its dependencies
 cap gen fetch <room URL or ID>                    # download the room's YAMLs and apworlds
 cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--roms DIR] [--no-stage] [--output DIR]
 cap logout
 ```
+
+The lobby comes from the room's URL. A bare room ID uses the last lobby used.
 
 The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.git`.
 
