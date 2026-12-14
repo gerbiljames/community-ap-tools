@@ -13,6 +13,7 @@ cap
    - Asks which branch of Archipelago to generate with, from the saved repository: `gerbiljames/Archipelago-Crystal` unless you changed it (see [Lobby, repository and branch](#lobby-repository-and-branch)). It defaults to `community-ap`, and branch names complete as you type. `cap` names the repository wherever it shows the branch.
    - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.
    - Asks how many generations to run in parallel (see [Several generations at once](#several-generations-at-once)).
+   - Shows the settings it will generate with: progression balancing, the spoiler level, the option limits, and the seed. Answer yes to "Change any of these?" to change them for this run. The command line flags (`--no-progression-balancing`, `--spoiler N`, `--no-limits`, `--seed N`) set what it starts from.
 5. **Archipelago:** clones that branch, or updates or switches the checkout to its newest commit, and installs its dependencies into a Python env.
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby.
 7. **Generate:**

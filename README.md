@@ -20,7 +20,7 @@ To update, run the same command with `--reinstall`.
 cap
 ```
 
-`cap` walks you through it: paste the room's URL, log in with Discord in your browser, pick a branch and how many generations to run, and it does the rest. Each question has a default, so pressing Enter all the way through generates the room the usual way. Each generation's output zip, with the spoiler inside, goes in the room's folder in `cap`'s data folder ([where things go](docs/files.md)).
+`cap` walks you through it: paste the room's URL, log in with Discord in your browser, pick a branch and how many generations to run, change the generation settings if you want to, and it does the rest. Each question has a default, so pressing Enter all the way through generates the room the usual way. Each generation's output zip, with the spoiler inside, goes in the room's folder in `cap`'s data folder ([where things go](docs/files.md)).
 
 The same steps are available one at a time, for scripts:
 

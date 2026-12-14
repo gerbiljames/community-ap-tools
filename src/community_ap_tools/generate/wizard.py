@@ -6,13 +6,16 @@ generates the room the usual way.
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import questionary
+from prompt_toolkit.formatted_text import FormattedText
 from rich.markup import escape
 from rich.panel import Panel
 from rich.style import Style
@@ -226,6 +229,70 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
 MAX_PARALLEL = 64
 
 
+SPOILER_LEVELS = {
+    0: "none",
+    1: "basic",
+    2: "with the playthrough",
+    3: "with the playthrough and paths to the items",
+}
+
+
+@dataclass
+class RunSettings:
+    """Generation settings the wizard can change before generating."""
+
+    seed: int | None
+    spoiler: int
+    progression_balancing: bool
+    option_limits: bool
+    """Whether to apply the option limits, when there are some"""
+
+
+def describe_settings(settings: RunSettings, has_limits: bool) -> str:
+    parts = [
+        f"progression balancing {'on' if settings.progression_balancing else 'off'}",
+        f"spoiler {SPOILER_LEVELS.get(settings.spoiler, str(settings.spoiler))}",
+    ]
+    if has_limits:
+        parts.append(f"option limits {'on' if settings.option_limits else 'off'}")
+    parts.append("random seeds" if settings.seed is None else f"seeds from {settings.seed}")
+    return " · ".join(parts)
+
+
+def ask_settings(settings: RunSettings, has_limits: bool) -> RunSettings:
+    """Shows the generation settings, and asks for changes only if the user wants any."""
+    ui.info(f"Settings: {describe_settings(settings, has_limits)}")
+    if not _ask(questionary.confirm("Change any of these?", default=False)):
+        return settings
+
+    balancing = _ask(questionary.confirm(
+        "Progression balancing?", default=settings.progression_balancing,
+        instruction="(off is faster on big rooms, but progression items can end up late) ",
+    ))
+    choices = [questionary.Choice(f"{level}: {name}", value=level) for level, name in SPOILER_LEVELS.items()]
+    spoiler = _ask(questionary.select(
+        "Spoiler?", choices=choices,
+        default=next((c for c in choices if c.value == settings.spoiler), choices[1]),
+        instruction="(the playthrough adds time on big rooms)",
+    ))
+    limits = settings.option_limits
+    if has_limits:
+        limits = _ask(questionary.confirm("Apply the option limits?", default=settings.option_limits))
+
+    def valid(text: str) -> bool | str:
+        text = text.strip()
+        return not text or (text.isascii() and text.isdigit()) or "Enter a whole number, or nothing for random seeds"
+
+    seed_text = _ask(questionary.text(
+        "Seed?", default="" if settings.seed is None else str(settings.seed),
+        instruction="(empty for random; parallel generations use the seeds after it)", validate=valid,
+    )).strip()
+    changed = RunSettings(seed=int(seed_text) if seed_text else None, spoiler=spoiler,
+                          progression_balancing=balancing, option_limits=limits)
+    ui.ok(f"Settings: {describe_settings(changed, has_limits)}")
+    return changed
+
+
 def ask_parallel(default: int = 1) -> int:
     import psutil
 
@@ -234,17 +301,19 @@ def ask_parallel(default: int = 1) -> int:
 
     def valid(text: str) -> bool | str:
         text = text.strip()
-        if text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_PARALLEL:
+        if not text or (text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_PARALLEL):
             return True
         return f"Enter a number from 1 to {MAX_PARALLEL}"
 
+    # The default shows as a placeholder rather than as text in the box, so typing a number
+    # replaces it instead of adding to it; Enter on its own takes it
     answer = _ask(questionary.text(
         "How many generations to run in parallel?",
-        default=str(default),
+        placeholder=FormattedText([("fg:ansibrightblack", str(default))]),
         instruction=f"(each gets its own seed; this machine has {cores} cores and {memory} of RAM)",
         validate=valid,
     ))
-    count = int(answer.strip())
+    count = int(answer.strip() or default)
     if count > cores:
         ui.warn(f"That's more generations than this machine has cores ({cores}), so each will be slower.")
     return count
@@ -418,10 +487,15 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         room, branch, resolved = _summary(client, room_id, config, community or CommunityFiles(), repo_url, branch)
         if parallel is None:
             parallel = ask_parallel()
+        settings = ask_settings(RunSettings(seed=seed, spoiler=spoiler, progression_balancing=progression_balancing,
+                                            option_limits=resolved.limits is not None),
+                                has_limits=resolved.limits is not None)
+        if not settings.option_limits:
+            resolved = dataclasses.replace(resolved, limits=None)
         staged = _stage(config, repo_url, branch, room)
         files = _download(client, room_id, config)
-        batch = _generate(staged, files, resolved, seed, parallel, Path(config.rom_dir), spoiler,
-                          progression_balancing)
+        batch = _generate(staged, files, resolved, settings.seed, parallel, Path(config.rom_dir), settings.spoiler,
+                          settings.progression_balancing)
         _done(batch, room)
         return 0
     except KeyboardInterrupt:
