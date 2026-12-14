@@ -7,10 +7,18 @@ Command line tools for running Community AP. There's one command, `cap`, with a 
 You need [uv](https://docs.astral.sh/uv/) and git.
 
 ```sh
-uv tool install --from ~/code/community-ap-tools community-ap-tools
+uv tool install git+https://github.com/gerbiljames/community-ap-tools
 ```
 
-After changing the code, run `uv tool install --reinstall …` to update the installed copy. You can also run it from the checkout with `uv run cap`.
+To update to the newest version, run the same command with `--reinstall`.
+
+To install from a local checkout instead, for example while changing the code:
+
+```sh
+uv tool install --reinstall --from ~/code/community-ap-tools community-ap-tools
+```
+
+You can also run it from the checkout with `uv run cap`.
 
 ## Generate a room
 
