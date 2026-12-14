@@ -5,9 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
+from urllib.parse import urlencode
 
-from .. import __version__
+import httpx
+from authlib.oauth2.rfc7009 import prepare_revoke_token_request
+
+from .auth import CLIENT_ID, lobby_http, oauth_error
 
 class LobbyError(Exception):
     pass
@@ -38,17 +41,15 @@ ProgressCallback = Callable[[int, int | None], None]
 class LobbyClient:
     def __init__(self, base_url: str, token: str, transport: httpx.BaseTransport | None = None):
         self.base_url = base_url
-        self._http = httpx.Client(
-            base_url=base_url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "User-Agent": f"community-ap-tools/{__version__}",
-            },
+        self._token = token
+        self._http = lobby_http(
+            base_url,
+            transport,
             # A redirect would be the lobby treating the tool as a browser, see `_check`
             follow_redirects=False,
             timeout=httpx.Timeout(30.0, read=300.0),
-            transport=transport,
         )
+        self._http.headers["Authorization"] = f"Bearer {token}"
 
     def close(self) -> None:
         self._http.close()
@@ -92,19 +93,21 @@ class LobbyClient:
 
     def check_login(self) -> str:
         """Who the token logs in as. Raises NotLoggedIn unless it still works."""
-        username = self._get_json("/auth/tool/token").get("username")
+        username = self._get_json("/auth/tool/me").get("username")
         return username if isinstance(username, str) and username else "?"
 
-    def revoke_token(self) -> bool:
-        """Logs the token out on the lobby. False if it had already expired or been revoked."""
+    def revoke_token(self) -> None:
+        """Logs the token out on the lobby (RFC 7009). A token that had already stopped working
+        is no error."""
+        body, headers = prepare_revoke_token_request(
+            self._token, "access_token", body=urlencode({"client_id": CLIENT_ID})
+        )
         try:
-            response = self._http.delete("/auth/tool/token")
+            response = self._http.post("/auth/tool/revoke", content=body, headers=headers)
         except httpx.HTTPError as e:
             raise LobbyError(f"Couldn't reach the lobby at {self.base_url}: {e}") from e
-        if response.status_code in (401, 404):
-            return False
-        self._check(response)
-        return True
+        if response.status_code != 200:
+            raise LobbyError(f"The lobby couldn't log the token out: {oauth_error(response)}")
 
     def room_info(self, room_id: str) -> dict[str, Any]:
         return self._get_json(f"/api/room/{room_id}")

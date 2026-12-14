@@ -1,3 +1,5 @@
+from urllib.parse import parse_qs
+
 import httpx
 import pytest
 import respx
@@ -42,7 +44,7 @@ def test_other_redirect_means_a_lobby_without_tokens(client):
 
 @respx.mock
 def test_check_login(client):
-    route = respx.get(f"{LOBBY}/auth/tool/token")
+    route = respx.get(f"{LOBBY}/auth/tool/me")
     route.mock(return_value=httpx.Response(200, json={"username": "Kestrel"}))
     assert client.check_login() == "Kestrel"
 
@@ -52,14 +54,21 @@ def test_check_login(client):
 
 
 @respx.mock
-def test_revoke_token(client):
-    route = respx.delete(f"{LOBBY}/auth/tool/token")
-    route.mock(return_value=httpx.Response(204))
-    assert client.revoke_token() is True
-    assert route.calls.last.request.headers["authorization"] == "Bearer the-token"
+def test_revoke_token_is_rfc_7009s(client):
+    route = respx.post(f"{LOBBY}/auth/tool/revoke")
+    route.mock(return_value=httpx.Response(200))
+    client.revoke_token()
+    request = route.calls.last.request
+    assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert parse_qs(request.content.decode()) == {
+        "token": ["the-token"],
+        "token_type_hint": ["access_token"],
+        "client_id": ["cap"],
+    }
 
-    route.mock(return_value=httpx.Response(404, text="This login had already expired or been revoked"))
-    assert client.revoke_token() is False
+    route.mock(return_value=httpx.Response(400, json={"error": "invalid_request", "error_description": "token is required"}))
+    with pytest.raises(LobbyError, match="token is required"):
+        client.revoke_token()
 
     route.mock(return_value=httpx.Response(500, text="boom"))
     with pytest.raises(LobbyError, match="boom"):

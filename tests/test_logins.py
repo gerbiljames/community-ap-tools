@@ -24,17 +24,18 @@ def logged_in(tmp_path, monkeypatch):
 
 @respx.mock
 def test_logout_revokes_on_the_lobby(logged_in):
-    route = respx.delete(f"{LOBBY}/auth/tool/token").mock(return_value=httpx.Response(204))
+    route = respx.post(f"{LOBBY}/auth/tool/revoke").mock(return_value=httpx.Response(200))
     result = CliRunner().invoke(app, ["logout"])
     assert result.exit_code == 0, result.output
-    assert route.calls.last.request.headers["authorization"] == "Bearer aplobby_old"
+    assert "token=aplobby_old" in route.calls.last.request.content.decode()
     assert "Logged out" in result.output
     assert Credentials().get(LOBBY) is None
 
 
 @respx.mock
 def test_logout_of_an_expired_login_is_quiet(logged_in):
-    respx.delete(f"{LOBBY}/auth/tool/token").mock(return_value=httpx.Response(404, text="already expired"))
+    # The lobby answers 200 for a token that doesn't work any more, see RFC 7009 section 2.2
+    respx.post(f"{LOBBY}/auth/tool/revoke").mock(return_value=httpx.Response(200))
     result = CliRunner().invoke(app, ["logout"])
     assert result.exit_code == 0, result.output
     assert "Couldn't" not in result.output
@@ -43,7 +44,7 @@ def test_logout_of_an_expired_login_is_quiet(logged_in):
 
 @respx.mock
 def test_logout_forgets_the_login_even_when_the_lobby_is_unreachable(logged_in):
-    respx.delete(f"{LOBBY}/auth/tool/token").mock(side_effect=httpx.ConnectError("refused"))
+    respx.post(f"{LOBBY}/auth/tool/revoke").mock(side_effect=httpx.ConnectError("refused"))
     result = CliRunner().invoke(app, ["logout"])
     assert result.exit_code == 0, result.output
     assert "Couldn't log out on the lobby" in result.output
@@ -60,7 +61,7 @@ def test_logout_when_not_logged_in(tmp_path, monkeypatch):
 
 class _FakeFlow:
     def __init__(self, lobby_url, *args, **kwargs):
-        self.url = f"{lobby_url}/auth/tool?fake"
+        self.url = f"{lobby_url}/auth/tool/authorize?fake"
 
     def start(self, open_browser=None):
         return True
@@ -72,15 +73,15 @@ class _FakeFlow:
 @respx.mock
 def test_a_new_login_logs_the_old_one_out(logged_in, monkeypatch):
     monkeypatch.setattr(wizard, "LoginFlow", _FakeFlow)
-    route = respx.delete(f"{LOBBY}/auth/tool/token").mock(return_value=httpx.Response(204))
+    route = respx.post(f"{LOBBY}/auth/tool/revoke").mock(return_value=httpx.Response(200))
     assert wizard.login_interactive(LOBBY, Credentials()) == "aplobby_new"
-    assert route.calls.last.request.headers["authorization"] == "Bearer aplobby_old"
+    assert "token=aplobby_old" in route.calls.last.request.content.decode()
     assert Credentials().get(LOBBY).token == "aplobby_new"
 
 
 @respx.mock
 def test_a_new_login_still_works_when_the_old_one_cant_be_logged_out(logged_in, monkeypatch):
     monkeypatch.setattr(wizard, "LoginFlow", _FakeFlow)
-    respx.delete(f"{LOBBY}/auth/tool/token").mock(side_effect=httpx.ConnectError("refused"))
+    respx.post(f"{LOBBY}/auth/tool/revoke").mock(side_effect=httpx.ConnectError("refused"))
     assert wizard.login_interactive(LOBBY, Credentials()) == "aplobby_new"
     assert Credentials().get(LOBBY).token == "aplobby_new"
