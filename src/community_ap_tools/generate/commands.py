@@ -73,11 +73,13 @@ _PARALLEL = click.option(
               help="Meta file to use instead of the bundled Community AP one.")
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
+@click.option("--branch", help="Branch of Archipelago to generate with, instead of asking. Not saved.")
 @click.pass_context
-def gen(ctx: click.Context, meta_path: Path | None, seed: int | None, parallel: int | None) -> None:
+def gen(ctx: click.Context, meta_path: Path | None, seed: int | None, parallel: int | None,
+        branch: str | None) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(meta_path, seed, parallel))
+        sys.exit(run_wizard(meta_path, seed, parallel, branch))
 
 
 @gen.command("stage")

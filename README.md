@@ -31,8 +31,11 @@ cap
 1. **Tools:** checks that git and uv are installed.
 2. **Lobby:** asks for the lobby URL the first time. If you aren't logged in, it logs you in with Discord in your browser.
 3. **Room:** asks for the room's URL (or just its ID), copied from the room's page on the lobby.
-4. **Check:** shows the room's games and YAML count, and warns about anything odd, then asks you to confirm. It also asks how many generations to run in parallel (see below).
-5. **Archipelago:** clones the `community-ap` branch, or updates it to its newest commit, and installs its dependencies into a Python env.
+4. **Check:**
+   - Asks which branch of Archipelago to generate with. It defaults to `community-ap`, and branch names complete as you type.
+   - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.
+   - Asks how many generations to run in parallel (see below).
+5. **Archipelago:** clones that branch, or updates or switches the checkout to its newest commit, and installs its dependencies into a Python env.
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby.
 7. **Generate:** puts the apworlds in `custom_worlds`, writes the meta file, and runs the generations, showing each one's progress, CPU and memory.
 8. **Done:** shows where each output zip is. The spoiler is inside each zip.
@@ -73,7 +76,11 @@ cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--no-stage
 cap logout
 ```
 
-`cap gen stage --repo URL --branch NAME` changes which Archipelago is used and saves the choice. The default is the `community-ap` branch of `https://github.com/gerbiljames/Archipelago-Crystal.git`.
+The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.git`.
+
+- **Any branch works:** the wizard asks for one each run. `cap gen --branch NAME` skips the question.
+- **Changing the saved repo and branch:** `cap gen stage --repo URL --branch NAME` changes the repository, and the branch that `cap gen stage` and `cap gen run` use, and saves both.
+- **One checkout:** the tool keeps a single checkout, so moving to another branch switches it, and reinstalls dependencies if that branch needs different ones.
 
 ## How generation works
 

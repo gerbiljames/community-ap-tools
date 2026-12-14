@@ -150,6 +150,24 @@ def update_checkout(
     return StageInfo(path=stage, branch=branch, commit=commit, subject=subject)
 
 
+def list_branches(repo_url: str) -> list[str]:
+    """The branches of the repository, without cloning it."""
+    output = run(["git", "ls-remote", "--heads", repo_url])
+    prefix = "refs/heads/"
+    branches = [line.split("\t", 1)[1][len(prefix):] for line in output if "\t" + prefix in line]
+    return sorted(branches, key=str.lower)
+
+
+def current_branch(stage: Path) -> str | None:
+    """The branch the stage is on, or None if there's no stage yet."""
+    if not (stage / ".git").exists():
+        return None
+    try:
+        return git("rev-parse", "--abbrev-ref", "HEAD", cwd=stage)
+    except StageError:
+        return None
+
+
 def _requirements_hash(stage: Path) -> str:
     digest = hashlib.sha256()
     files = [stage / "requirements.txt", *sorted(stage.glob("worlds/*/requirements.txt"))]

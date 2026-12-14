@@ -17,7 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .. import ui
-from ..config import Config, Credentials, normalize_lobby_url
+from ..config import DEFAULT_BRANCH, Config, Credentials, normalize_lobby_url
 from ..lobby.auth import LoginError, LoginFlow
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
 from ..lobby.rooms import parse_room_id
@@ -117,10 +117,41 @@ def _pick_room() -> str:
     )))
 
 
-def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path | None) -> dict[str, Any]:
+def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
+    """Asks which branch of the repository to generate with, completing branch names as you type."""
+    with ui.console.status("Looking up branches…"):
+        try:
+            branches = stage.list_branches(repo_url)
+        except stage.StageError as e:
+            branches = []
+            ui.warn(f"Couldn't list the branches of {escape(repo_url)}: {escape(str(e).splitlines()[0])}")
+
+    def valid(text: str) -> bool | str:
+        text = text.strip()
+        if not text:
+            return "Enter a branch"
+        if branches and text not in branches:
+            return f"There's no branch {text!r} in this repository"
+        return True
+
+    answer = _ask(questionary.autocomplete(
+        "Which branch of Archipelago? (type to search, Tab to complete)",
+        choices=branches,
+        default=default if not branches or default in branches else "",
+        validate=valid,
+    ))
+    return answer.strip()
+
+
+def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path | None,
+             branch: str | None) -> tuple[dict[str, Any], str]:
     ui.step(4, STEPS, "Check the room")
     with ui.console.status("Reading the room…"):
         info = client.room_info(room_id)
+    ui.ok(f"Found [bold]{escape(str(info.get('name', '?')))}[/]")
+
+    if branch is None:
+        branch = ask_branch(config.repo_url)
 
     games = pipeline.summarize_room(info)
     table = Table(show_header=True, header_style="bold", box=None, padding=(0, 2))
@@ -133,10 +164,12 @@ def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path 
     details.add_row("[dim]Room[/]", f"[bold]{escape(str(info.get('name', '?')))}[/]")
     details.add_row("[dim]YAMLs[/]", f"{len(info.get('yamls', []))} in {len(games)} games")
     details.add_row("[dim]Room's AP version[/]", escape(str(info.get("ap_version", "?"))))
-    staged = pipeline.stage_version(Path(config.stage_dir))
+    # The stage's version only says something about this branch if the stage is already on it
+    stage_dir = Path(config.stage_dir)
+    staged = pipeline.stage_version(stage_dir) if stage.current_branch(stage_dir) == branch else None
     if staged:
-        details.add_row("[dim]Stage's AP version[/]", escape(staged))
-    details.add_row("[dim]Branch[/]", f"{escape(config.branch)} [dim]({escape(config.repo_url)})[/]")
+        details.add_row("[dim]Branch's AP version[/]", escape(staged))
+    details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]({escape(config.repo_url)})[/]")
     details.add_row("[dim]Meta file[/]", escape(str(meta_path)) if meta_path else "Community AP meta.yaml (bundled)")
     ui.console.print(Panel(details, border_style="cyan", expand=False))
     ui.console.print(table)
@@ -144,13 +177,13 @@ def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path 
     if not info.get("yamls"):
         raise Cancelled("This room has no YAMLs, so there's nothing to generate.")
     if staged and str(info.get("ap_version")) != staged:
-        ui.warn(f"The room is on AP {escape(str(info.get('ap_version')))}, but the stage is on {escape(staged)}.")
+        ui.warn(f"The room is on AP {escape(str(info.get('ap_version')))}, but {escape(branch)} is on {escape(staged)}.")
     if not info.get("locked"):
         ui.warn("The room isn't locked, so players can still change their YAMLs.")
 
     if not _ask(questionary.confirm("Generate this room?", default=True)):
         raise Cancelled("Not generating.")
-    return info
+    return info, branch
 
 
 MAX_PARALLEL = 64
@@ -179,19 +212,24 @@ def ask_parallel(default: int = 1) -> int:
     return count
 
 
-def _stage(config: Config) -> stage.StageInfo:
+def _stage(config: Config, branch: str, room: dict[str, Any]) -> stage.StageInfo:
     ui.step(5, STEPS, "Archipelago")
     stage_dir = Path(config.stage_dir)
-    action = "Updating" if (stage_dir / ".git").exists() else "Cloning"
+    switching = stage.current_branch(stage_dir) not in (None, branch)
+    action = "Cloning" if not (stage_dir / ".git").exists() else "Switching to" if switching else "Updating"
     with ui.git_progress() as progress:
-        task = progress.add_task(f"{action} {escape(config.branch)}…", total=100)
+        task = progress.add_task(f"{action} {escape(branch)}…", total=100)
 
         def on_progress(what: str, percent: float | None) -> None:
             if percent is not None:
-                progress.update(task, description=f"{action} {escape(config.branch)}: {escape(what)}", completed=percent)
+                progress.update(task, description=f"{action} {escape(branch)}: {escape(what)}", completed=percent)
 
-        info = stage.update_checkout(stage_dir, config.repo_url, config.branch, on_progress)
-    ui.ok(f"{escape(config.branch)} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]")
+        info = stage.update_checkout(stage_dir, config.repo_url, branch, on_progress)
+    version = pipeline.stage_version(stage_dir)
+    ui.ok(f"{escape(branch)} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]"
+          + (f" [dim](AP {escape(version)})[/]" if version else ""))
+    if version and str(room.get("ap_version")) != version:
+        ui.warn(f"The room is on AP {escape(str(room.get('ap_version')))}, but {escape(branch)} is on {escape(version)}.")
 
     if stage.env_is_current(stage_dir):
         ui.ok("Dependencies up to date, skipping the install")
@@ -264,20 +302,21 @@ def _done(batch: Batch, room: dict[str, Any]) -> None:
         subprocess.Popen([opener, str(batch.folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel: int | None = None) -> int:
+def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel: int | None = None,
+               branch: str | None = None) -> int:
     config = Config.load()
     credentials = Credentials()
-    ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room on the "
-                               f"{escape(config.branch)} branch of Archipelago[/]", border_style="cyan"))
+    ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room with any branch "
+                               "of Archipelago[/]", border_style="cyan"))
     client: LobbyClient | None = None
     try:
         _preflight()
         client = _lobby(config, credentials)
         room_id = _pick_room()
-        room = _summary(client, room_id, config, meta_path)
+        room, branch = _summary(client, room_id, config, meta_path, branch)
         if parallel is None:
             parallel = ask_parallel()
-        staged = _stage(config)
+        staged = _stage(config, branch, room)
         files = _download(client, room_id, config)
         batch = _generate(staged, files, meta_path, seed, parallel)
         _done(batch, room)

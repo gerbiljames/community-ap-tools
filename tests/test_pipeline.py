@@ -145,3 +145,50 @@ def test_output_lines_with_brackets_are_shown_as_they_are(capsys):
 
     ui.output_line("[notice] A new release of pip is available: [/] [bold]")
     assert "[notice] A new release of pip is available: [/] [bold]" in capsys.readouterr().out
+
+
+def _git(*args, cwd):
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+
+
+@pytest.fixture
+def repo_with_branches(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    (repo / "Utils.py").write_text('__version__ = "0.6.8"\n')
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "first", cwd=repo)
+    for branch in ("community-ap", "Zeta", "feature/thing"):
+        _git("branch", branch, cwd=repo)
+    return repo
+
+
+def test_list_branches(repo_with_branches):
+    assert stage.list_branches(str(repo_with_branches)) == ["community-ap", "feature/thing", "main", "Zeta"]
+
+
+def test_list_branches_of_missing_repo_fails(tmp_path):
+    with pytest.raises(stage.StageError):
+        stage.list_branches(str(tmp_path / "nothing-here"))
+
+
+def test_switching_the_stage_between_branches(repo_with_branches, tmp_path):
+    stage_dir = tmp_path / "stage"
+    assert stage.current_branch(stage_dir) is None
+
+    stage.update_checkout(stage_dir, str(repo_with_branches), "community-ap")
+    assert stage.current_branch(stage_dir) == "community-ap"
+
+    _git("checkout", "-q", "feature/thing", cwd=repo_with_branches)
+    (repo_with_branches / "Utils.py").write_text('__version__ = "0.7.0"\n')
+    _git("commit", "-q", "-am", "newer", cwd=repo_with_branches)
+
+    info = stage.update_checkout(stage_dir, str(repo_with_branches), "feature/thing")
+    assert info.subject == "newer"
+    assert stage.current_branch(stage_dir) == "feature/thing"
+    assert pipeline.stage_version(stage_dir) == "0.7.0"
