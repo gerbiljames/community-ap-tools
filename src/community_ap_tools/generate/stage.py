@@ -177,6 +177,28 @@ def list_branches(repo_url: str) -> list[str]:
     return sorted(branches, key=str.lower)
 
 
+def default_branch(repo_url: str) -> str | None:
+    """The branch the repository names as its default (its HEAD), without cloning it."""
+    for line in run(["git", "ls-remote", "--symref", repo_url, "HEAD"]):
+        if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+            return line[len("ref: refs/heads/"):-len("\tHEAD")]
+    return None
+
+
+def same_repo(a: str, b: str) -> bool:
+    return repo_name(a) == repo_name(b)
+
+
+def current_repo(stage: Path) -> str | None:
+    """The repository the stage was last updated from, or None if there's no stage yet."""
+    if not (stage / ".git").exists():
+        return None
+    try:
+        return git("remote", "get-url", "origin", cwd=stage)
+    except StageError:
+        return None
+
+
 def current_branch(stage: Path) -> str | None:
     """The branch the stage is on, or None if there's no stage yet."""
     if not (stage / ".git").exists():

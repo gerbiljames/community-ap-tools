@@ -19,3 +19,66 @@ def test_describe_branch_names_the_repository():
     from community_ap_tools.config import DEFAULT_REPO_URL
     from community_ap_tools.generate.stage import describe_branch
     assert describe_branch("community-ap", DEFAULT_REPO_URL) == "community-ap from gerbiljames/Archipelago-Crystal"
+
+
+def _repo(path, branch, text):
+    """A local repository with one commit on `branch`, named as its default."""
+    import subprocess
+    subprocess.run(["git", "init", "-q", "-b", branch, str(path)], check=True)
+    (path / "which.txt").write_text(text)
+    subprocess.run(["git", "-C", str(path), "add", "which.txt"], check=True)
+    subprocess.run(["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "commit", "-q", "-m", text], check=True)
+    return str(path)
+
+
+def test_default_branch(tmp_path):
+    from community_ap_tools.generate.stage import default_branch
+    assert default_branch(_repo(tmp_path / "ap", "main", "main AP")) == "main"
+
+
+def test_the_stage_moves_between_repositories(tmp_path):
+    from community_ap_tools.generate.stage import current_branch, current_repo, same_repo, update_checkout
+    community = _repo(tmp_path / "community", "community-ap", "community")
+    main = _repo(tmp_path / "main", "main", "main AP")
+    stage = tmp_path / "stage"
+
+    update_checkout(stage, community, "community-ap")
+    assert (stage / "which.txt").read_text() == "community"
+    info = update_checkout(stage, main, "main")
+    assert (stage / "which.txt").read_text() == "main AP"
+    assert current_branch(stage) == "main" and same_repo(current_repo(stage) or "", main)
+    assert info.subject == "main AP"
+    update_checkout(stage, community, "community-ap")
+    assert (stage / "which.txt").read_text() == "community"
+
+
+def test_the_branch_for_a_run(monkeypatch):
+    from community_ap_tools.config import Config
+    from community_ap_tools.generate import commands, stage
+    monkeypatch.setattr(stage, "default_branch", lambda repo: "main")
+    config = Config()
+    # Nothing asked for: the saved branch, chosen later
+    assert commands._branch_for_run(config, None, None) is None
+    # The saved repository, written another way, keeps the saved branch
+    assert commands._branch_for_run(config, config.repo_url.removesuffix(".git"), None) is None
+    # Another repository: its default branch, unless a branch is asked for
+    assert commands._branch_for_run(config, "https://github.com/ArchipelagoMW/Archipelago.git", None) == "main"
+    assert commands._branch_for_run(config, "https://github.com/ArchipelagoMW/Archipelago.git", "0.6.8") == "0.6.8"
+
+
+def test_the_wizard_defaults_to_the_saved_branch(monkeypatch):
+    from community_ap_tools.config import Config
+    from community_ap_tools.generate import stage, wizard
+    monkeypatch.setattr(stage, "default_branch", lambda repo: "main")
+    config = Config(branch="my-branch")
+    assert wizard._default_branch(config, config.repo_url) == "my-branch"
+    assert wizard._default_branch(config, "https://github.com/ArchipelagoMW/Archipelago.git") == "main"
+
+
+def test_no_stage_cant_go_with_another_repository():
+    from click.testing import CliRunner
+    from community_ap_tools.generate.commands import run_cmd
+    result = CliRunner().invoke(run_cmd, ["some-room", "--no-stage", "--repo", "https://example.com/ap.git"])
+    assert result.exit_code == 2
+    assert "can't go with --repo" in result.output

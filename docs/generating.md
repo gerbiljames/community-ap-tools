@@ -63,11 +63,17 @@ Generations run with Archipelago's file picker turned off, so a missing file fai
 
 The lobby comes from the room's URL. A bare room ID uses the last lobby used.
 
-The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.git`.
+`cap` saves a repository and branch, by default `community-ap` from `https://github.com/gerbiljames/Archipelago-Crystal.git`. It names the repository wherever it shows the branch.
 
-- **Any branch works:** the wizard asks for one each run. `cap gen --branch NAME` skips the question.
-- **Changing the saved repo and branch:** `cap gen stage --repo URL --branch NAME` changes the repository, and the branch that `cap gen stage` and `cap gen run` use, and saves both.
-- **One checkout:** the tool keeps a single checkout, so moving to another branch switches it, and reinstalls dependencies if that branch needs different ones.
+- **Any branch works:** the wizard asks for one each run, defaulting to the saved one. `cap gen --branch NAME` skips the question.
+- **Changing the saved repository and branch:** `cap gen stage --repo URL --branch NAME` saves both, for the wizard and `cap gen run`. With `--repo` alone, it saves that repository's default branch. For example, to generate with main Archipelago from now on:
+
+  ```sh
+  cap gen stage --repo https://github.com/ArchipelagoMW/Archipelago.git
+  ```
+
+- **Another repository for one run:** `--repo URL` on `cap gen` or `cap gen run` uses it this time without saving it. The wizard then asks which of its branches to use, defaulting to its default branch. `cap gen run --repo URL` uses that default branch unless you add `--branch NAME`.
+- **One checkout:** the tool keeps a single checkout, so moving to another repository or branch switches it, and reinstalls dependencies if they're different. The next run on the saved ones switches it back.
 
 ## How generation works
 

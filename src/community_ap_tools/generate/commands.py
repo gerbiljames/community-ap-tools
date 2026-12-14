@@ -43,10 +43,27 @@ def _client(lobby_url: str) -> LobbyClient:
     return LobbyClient(lobby_url, credential.token)
 
 
-def _do_stage(config: Config) -> stage.StageInfo:
-    described = describe_branch(config.branch, config.repo_url)
+def _branch_for_run(config: Config, repo: str | None, branch: str | None) -> str | None:
+    """The branch to use this time: the one asked for, or with only another repository asked for,
+    that repository's default branch."""
+    if branch or not repo or stage.same_repo(repo, config.repo_url):
+        return branch
+    try:
+        default = stage.default_branch(repo)
+    except stage.StageError as e:
+        raise click.ClickException(f"Couldn't look up {repo}: {str(e).splitlines()[0]}") from e
+    if not default:
+        raise click.ClickException(f"{repo} doesn't name a default branch: pass --branch too.")
+    return default
+
+
+def _do_stage(config: Config, repo_url: str | None = None, branch: str | None = None) -> stage.StageInfo:
+    """Updates the stage to `branch` of `repo_url`, or to the saved ones."""
+    repo_url = repo_url or config.repo_url
+    branch = branch or config.branch
+    described = describe_branch(branch, repo_url)
     with ui.spinner(f"Updating {described}…") as update:
-        info = stage.update_checkout(Path(config.stage_dir), config.repo_url, config.branch,
+        info = stage.update_checkout(Path(config.stage_dir), repo_url, branch,
                                      lambda what, _: update(what))
     ui.ok(f"{escape(described)} at {info.commit[:9]} {escape(info.subject)}")
     with ui.spinner("Checking Archipelago's dependencies…") as update:
@@ -91,6 +108,10 @@ _SPOILER = click.option(
     help="Spoiler level: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too. "
          "The playthrough adds time on big rooms.",
 )
+_REPO_FOR_RUN = click.option(
+    "--repo", help="Git URL of Archipelago to generate with this time, instead of the saved one. Not saved: "
+                   "`cap gen stage --repo` changes the saved one.",
+)
 _NO_LIMITS = click.option("--no-limits", is_flag=True, help="Generate without the option limits.")
 
 
@@ -106,23 +127,27 @@ def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits
 @_NO_LIMITS
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
+@_REPO_FOR_RUN
 @click.option("--branch", help="Branch of Archipelago to generate with, instead of asking. Not saved.")
 @_SPOILER
 @click.pass_context
 def gen(ctx: click.Context, meta_path: Path | None, limits_path: Path | None, no_limits: bool,
-        seed: int | None, parallel: int | None, branch: str | None, spoiler: int) -> None:
+        seed: int | None, parallel: int | None, repo: str | None, branch: str | None, spoiler: int) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch, spoiler))
+        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch, spoiler,
+                            repo))
 
 
 @gen.command("stage")
 @click.option("--repo", help="Git URL of Archipelago to generate with. Saved for later runs.")
-@click.option("--branch", help="Branch to generate with. Saved for later runs.")
+@click.option("--branch", help="Branch to generate with. Saved for later runs. With --repo alone, that "
+                               "repository's default branch.")
 def stage_cmd(repo: str | None, branch: str | None) -> None:
     """Clone or update Archipelago and install its dependencies."""
     config = Config.load()
     if repo or branch:
+        branch = _branch_for_run(config, repo, branch)
         config.repo_url = repo or config.repo_url
         config.branch = branch or config.branch
         config.save()
@@ -168,6 +193,9 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 @_LIMITS
 @_NO_LIMITS
 @_SPOILER
+@_REPO_FOR_RUN
+@click.option("--branch", help="Branch to generate with this time, instead of the saved one. Not saved. "
+                               "With --repo alone, that repository's default branch.")
 @click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
 @click.option("--output", type=click.Path(file_okay=False, path_type=Path),
               help="Folder to put this run's generations in. Defaults to the room's run folder.")
@@ -175,8 +203,8 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
               help="Folder with the ROMs games like A Link to the Past need to generate. "
                    "Defaults to the roms folder in the tool's data folder.")
 def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None,
-            limits_path: Path | None, no_limits: bool, spoiler: int, no_stage: bool, output: Path | None,
-            rom_dir: Path | None) -> None:
+            limits_path: Path | None, no_limits: bool, spoiler: int, repo: str | None, branch: str | None,
+            no_stage: bool, output: Path | None, rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
 
     With --parallel N, runs N generations at once, each with its own seed, and shows each one's
@@ -184,6 +212,8 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
     """
     parallel = parallel or 1
     asked = _community_files(meta_path, limits_path, no_limits)
+    if no_stage and (repo or branch):
+        raise click.UsageError("--no-stage uses the stage as it is, so it can't go with --repo or --branch.")
     config = Config.load()
     ref = _room(room, config)
     room_id = ref.room_id
@@ -201,7 +231,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
                     raise click.ClickException("There's no stage yet: run without --no-stage once.")
                 staged_path = Path(config.stage_dir)
             else:
-                staged_path = _do_stage(config).path
+                staged_path = _do_stage(config, repo, _branch_for_run(config, repo, branch)).path
             files = _do_fetch(config, client, room_id)
 
         prepared = pipeline.prepare_generation(staged_path, files, resolved.meta.path, resolved.limits_path)

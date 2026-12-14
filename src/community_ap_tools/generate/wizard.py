@@ -138,6 +138,16 @@ def _login(lobby_url: str, credentials: Credentials) -> LobbyClient:
     return LobbyClient(lobby_url, token)
 
 
+def _default_branch(config: Config, repo_url: str) -> str:
+    """The saved branch, or for another repository, the branch that repository names as its default."""
+    if stage.same_repo(repo_url, config.repo_url):
+        return config.branch
+    try:
+        return stage.default_branch(repo_url) or ""
+    except stage.StageError:
+        return ""
+
+
 def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
     """Asks which branch of the repository to generate with, completing branch names as you type."""
     with ui.console.status("Looking up branches…"):
@@ -165,7 +175,7 @@ def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
 
 
 def _summary(client: LobbyClient, room_id: str, config: Config, community: CommunityFiles,
-             branch: str | None) -> tuple[dict[str, Any], str, ResolvedFiles]:
+             repo_url: str, branch: str | None) -> tuple[dict[str, Any], str, ResolvedFiles]:
     ui.step(4, STEPS, "Check the room")
     with ui.console.status("Reading the room…"):
         info = client.room_info(room_id)
@@ -176,7 +186,7 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
         ui.warn(escape(warning))
 
     if branch is None:
-        branch = ask_branch(config.repo_url)
+        branch = ask_branch(repo_url, _default_branch(config, repo_url))
 
     games = pipeline.summarize_room(info)
     table = Table(show_header=True, header_style="bold", box=None, padding=(0, 2))
@@ -191,10 +201,11 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
     details.add_row("[dim]Room's AP version[/]", escape(str(info.get("ap_version", "?"))))
     # The stage's version only says something about this branch if the stage is already on it
     stage_dir = Path(config.stage_dir)
-    staged = pipeline.stage_version(stage_dir) if stage.current_branch(stage_dir) == branch else None
+    on_branch = stage.current_branch(stage_dir) == branch and stage.same_repo(stage.current_repo(stage_dir) or "", repo_url)
+    staged = pipeline.stage_version(stage_dir) if on_branch else None
     if staged:
         details.add_row("[dim]Branch's AP version[/]", escape(staged))
-    details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]from {escape(repo_name(config.repo_url))}[/]")
+    details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]from {escape(repo_name(repo_url))}[/]")
     details.add_row("[dim]Meta file[/]", escape(resolved.meta.description))
     details.add_row("[dim]Option limits[/]", escape(resolved.limits.description) if resolved.limits else "none")
     ui.console.print(Panel(details, border_style="cyan", expand=False))
@@ -239,12 +250,13 @@ def ask_parallel(default: int = 1) -> int:
     return count
 
 
-def _stage(config: Config, branch: str, room: dict[str, Any]) -> stage.StageInfo:
+def _stage(config: Config, repo_url: str, branch: str, room: dict[str, Any]) -> stage.StageInfo:
     ui.step(5, STEPS, "Archipelago")
     stage_dir = Path(config.stage_dir)
-    switching = stage.current_branch(stage_dir) not in (None, branch)
+    switching = (stage.current_branch(stage_dir) not in (None, branch)
+                 or not stage.same_repo(stage.current_repo(stage_dir) or repo_url, repo_url))
     action = "Cloning" if not (stage_dir / ".git").exists() else "Switching to" if switching else "Updating"
-    described = escape(describe_branch(branch, config.repo_url))
+    described = escape(describe_branch(branch, repo_url))
     with ui.git_progress() as progress:
         task = progress.add_task(f"{action} {described}…", total=100)
 
@@ -252,7 +264,7 @@ def _stage(config: Config, branch: str, room: dict[str, Any]) -> stage.StageInfo
             if percent is not None:
                 progress.update(task, description=f"{action} {described}: {escape(what)}", completed=percent)
 
-        info = stage.update_checkout(stage_dir, config.repo_url, branch, on_progress)
+        info = stage.update_checkout(stage_dir, repo_url, branch, on_progress)
     version = pipeline.stage_version(stage_dir)
     ui.ok(f"{described} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]"
           + (f" [dim](AP {escape(version)})[/]" if version else ""))
@@ -388,7 +400,7 @@ def _done(batch: Batch, room: dict[str, Any]) -> None:
 
 
 def run_wizard(community: CommunityFiles | None = None, seed: int | None = None, parallel: int | None = None,
-               branch: str | None = None, spoiler: int = DEFAULT_SPOILER) -> int:
+               branch: str | None = None, spoiler: int = DEFAULT_SPOILER, repo: str | None = None) -> int:
     config = Config.load()
     credentials = Credentials()
     ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room with any branch "
@@ -399,10 +411,11 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         ref = _pick_room(config)
         room_id = ref.room_id
         client = _login(ref.lobby_url or "", credentials)
-        room, branch, resolved = _summary(client, room_id, config, community or CommunityFiles(), branch)
+        repo_url = repo or config.repo_url
+        room, branch, resolved = _summary(client, room_id, config, community or CommunityFiles(), repo_url, branch)
         if parallel is None:
             parallel = ask_parallel()
-        staged = _stage(config, branch, room)
+        staged = _stage(config, repo_url, branch, room)
         files = _download(client, room_id, config)
         batch = _generate(staged, files, resolved, seed, parallel, Path(config.rom_dir), spoiler)
         _done(batch, room)
