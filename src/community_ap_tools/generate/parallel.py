@@ -20,10 +20,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 import psutil
 
+from . import run_generate
 from .stage import venv_python
 
 # The plando the lobby's generator allows, see gen_wq.py in Archipelago-lobby
@@ -86,8 +87,12 @@ class SystemUsage:
 class Generation:
     """One Generate.py process."""
 
-    def __init__(self, number: int, stage: Path, players_dir: Path, folder: Path, seed: int | None):
+    def __init__(self, number: int, stage: Path, players_dir: Path, folder: Path, seed: int | None,
+                 limits_path: Path | None = None):
         self.number = number
+        self.limits_path = limits_path
+        self.limited: list[dict[str, Any]] = []
+        """Values the option limits changed, each with its game, option, value and applied value"""
         self.stage = stage
         self.players_dir = players_dir
         self.folder = folder
@@ -131,7 +136,7 @@ class Generation:
     def command(self) -> list[str]:
         cmd = [
             str(venv_python(self.stage)),
-            "-c", GENERATE_WITHOUT_FILE_PICKER,
+            str(Path(run_generate.__file__)),
             "--player_files_path", str(self.players_dir),
             "--meta_file_path", str(self.players_dir / "meta.yaml"),
             "--outputpath", str(self.folder),
@@ -145,6 +150,9 @@ class Generation:
     def start(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        env.pop(run_generate.LIMITS_ENV, None)
+        if self.limits_path:
+            env[run_generate.LIMITS_ENV] = str(self.limits_path)
         self._proc = subprocess.Popen(
             self.command(),
             cwd=self.stage,
@@ -167,11 +175,23 @@ class Generation:
         assert self._proc and self._proc.stdout
         with self.log_path.open("w", encoding="utf-8", errors="replace") as log:
             for line in self._proc.stdout:
+                if line.startswith(run_generate.APPLIED_MARKER):
+                    line = self._limit_applied(line[len(run_generate.APPLIED_MARKER):])
                 log.write(line)
                 log.flush()
                 line = line.rstrip()
                 if line:
                     self.tail.append(line)
+
+    def _limit_applied(self, data: str) -> str:
+        """Records a value a world limit changed, and the line to log for it."""
+        try:
+            change = json.loads(data)
+            self.limited.append(change)
+            return (f"Option limit: {change['game']}: {change['option']} {change['value']} "
+                    f"became {change['applied']}\n")
+        except (ValueError, KeyError, TypeError):
+            return f"Option limit: {data}"
 
     def sample(self) -> None:
         """Measures the CPU and memory of the process and everything it started."""
@@ -287,6 +307,7 @@ class Generation:
             "output_zip": str(self.output_zip) if self.output_zip else None,
             "log": str(self.log_path),
             "failure": self.failure_reason() if self.status == Status.FAILED else None,
+            "option_limits_applied": self.limited,
             **self.usage.to_dict(),
         }
 
@@ -325,6 +346,22 @@ class Batch:
     def done(self) -> bool:
         return all(g.done for g in self.generations)
 
+    def limits_applied(self) -> list[str]:
+        """Each value the option limits changed. YAMLs' own values are the same in every generation,
+        so each change is listed once, with how many YAMLs it was in."""
+        counts: dict[tuple[str, str, str, str], int] = {}
+        for generation in self.generations:
+            here: dict[tuple[str, str, str, str], int] = {}
+            for change in generation.limited:
+                key = tuple(str(change.get(k)) for k in ("game", "option", "value", "applied"))
+                here[key] = here.get(key, 0) + 1  # type: ignore[index]
+            for key, count in here.items():
+                counts[key] = max(counts.get(key, 0), count)
+        return [
+            f"{game}: {option} {value} became {applied}" + (f" (in {count} YAMLs)" if count > 1 else "")
+            for (game, option, value, applied), count in sorted(counts.items())
+        ]
+
     def write_record(self) -> Path:
         path = self.folder / "generations.json"
         record = {
@@ -338,7 +375,8 @@ class Batch:
         return path
 
 
-def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, seed: int | None) -> Batch:
+def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, seed: int | None,
+              limits_path: Path | None = None) -> Batch:
     """Generations for one run, each in its own folder under a new batch folder."""
     started = datetime.now()
     folder = batches_dir / started.strftime("%Y%m%d-%H%M%S")
@@ -353,6 +391,7 @@ def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, see
             players_dir=players_dir,
             folder=folder / f"gen-{i + 1}",
             seed=None if seed is None else seed + i,
+            limits_path=limits_path,
         )
         for i in range(count)
     ]
@@ -476,15 +515,6 @@ def stop_all(generations: list[Generation], grace: float = STOP_GRACE,
             except subprocess.TimeoutExpired:
                 continue  # Unkillable (stuck in the kernel): nothing more can be done
             generation._finish()
-
-
-# Runs Generate.py with Archipelago's file picker turned off. A missing ROM or other required file
-# then fails straight away, rather than opening a window for each generation running at once.
-GENERATE_WITHOUT_FILE_PICKER = (
-    "import runpy, sys, settings; settings.no_gui = True; "
-    "sys.argv = ['Generate.py', *sys.argv[1:]]; "
-    "runpy.run_path('Generate.py', run_name='__main__')"
-)
 
 
 def ensure_host_yaml(stage: Path) -> None:

@@ -14,7 +14,8 @@ from .. import ui
 from ..config import Config, Credentials
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
 from ..lobby.rooms import RoomRef, parse_room
-from . import meta, pipeline, roms, stage, view
+from . import pipeline, roms, stage, view
+from .community import CommunityFileError, CommunityFiles
 from .parallel import new_batch, run_batch
 from .wizard import MAX_PARALLEL, run_wizard
 
@@ -75,18 +76,36 @@ _PARALLEL = click.option(
 )
 
 
+_META = click.option(
+    "--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Meta file to use instead of the Community AP one, which is downloaded.",
+)
+_LIMITS = click.option(
+    "--limits", "limits_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Option limits file to use instead of the Community AP one, which is downloaded.",
+)
+_NO_LIMITS = click.option("--no-limits", is_flag=True, help="Generate without the option limits.")
+
+
+def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits: bool) -> CommunityFiles:
+    if limits_path and no_limits:
+        raise click.UsageError("Use --limits or --no-limits, not both.")
+    return CommunityFiles(meta_path, limits_path, no_limits)
+
+
 @click.group("gen", invoke_without_command=True)
-@click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Meta file to use instead of the Community AP one, which is downloaded.")
+@_META
+@_LIMITS
+@_NO_LIMITS
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @click.option("--branch", help="Branch of Archipelago to generate with, instead of asking. Not saved.")
 @click.pass_context
-def gen(ctx: click.Context, meta_path: Path | None, seed: int | None, parallel: int | None,
-        branch: str | None) -> None:
+def gen(ctx: click.Context, meta_path: Path | None, limits_path: Path | None, no_limits: bool,
+        seed: int | None, parallel: int | None, branch: str | None) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(meta_path, seed, parallel, branch))
+        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch))
 
 
 @gen.command("stage")
@@ -137,31 +156,35 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 @click.argument("room")
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
-@click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Meta file to use instead of the Community AP one, which is downloaded.")
+@_META
+@_LIMITS
+@_NO_LIMITS
 @click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
 @click.option("--output", type=click.Path(file_okay=False, path_type=Path),
               help="Folder to put this run's generations in. Defaults to the room's run folder.")
 @click.option("--roms", "rom_dir", type=click.Path(file_okay=False, path_type=Path),
               help="Folder with the ROMs games like A Link to the Past need to generate. "
                    "Defaults to the roms folder in the tool's data folder.")
-def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None, no_stage: bool,
-            output: Path | None, rom_dir: Path | None) -> None:
+def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None,
+            limits_path: Path | None, no_limits: bool, no_stage: bool, output: Path | None,
+            rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
 
     With --parallel N, runs N generations at once, each with its own seed, and shows each one's
     progress, CPU and memory. The exit code is 0 if at least one succeeded.
     """
     parallel = parallel or 1
+    asked = _community_files(meta_path, limits_path, no_limits)
     config = Config.load()
     ref = _room(room, config)
     room_id = ref.room_id
     batch = None
     try:
-        meta_source = meta.resolve_meta(meta_path, config.meta_cache_dir(), config.meta_url)
-        if meta_source.warning:
-            ui.warn(escape(meta_source.warning))
-        ui.info(f"Meta file: {escape(meta_source.description)}")
+        resolved = asked.resolve(config)
+        for warning in resolved.warnings:
+            ui.warn(escape(warning))
+        ui.info(f"Meta file: {escape(resolved.meta.description)}")
+        ui.info(f"Option limits: {escape(resolved.limits.description) if resolved.limits else 'none'}")
         with _client(ref.lobby_url or "") as client:
             client.check_login()
             if no_stage:
@@ -172,16 +195,19 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
                 staged_path = _do_stage(config).path
             files = _do_fetch(config, client, room_id)
 
-        prepared = pipeline.prepare_generation(staged_path, files, meta_source.path)
+        prepared = pipeline.prepare_generation(staged_path, files, resolved.meta.path, resolved.limits_path)
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
         for warning in pipeline.preparation_warnings(prepared):
             ui.warn(escape(warning))
         filtered = prepared.meta
         for game, option in filtered.dropped_options:
             ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
+        for limit in prepared.limits.described:
+            ui.info(f"Option limit: {escape(limit)}")
         _check_roms(staged_path, prepared.games, rom_dir or Path(config.rom_dir))
 
-        batch = new_batch(staged_path, files.players_dir, output or files.run_dir / "generations", parallel, seed)
+        batch = new_batch(staged_path, files.players_dir, output or files.run_dir / "generations", parallel, seed,
+                          prepared.limits_path)
         ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")
         with view.LiveView() as on_update:
             run_batch(batch, on_update)
@@ -194,7 +220,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         sys.exit(130)
     except NotLoggedIn as e:
         raise click.ClickException(str(e)) from e
-    except meta.MetaError as e:
+    except CommunityFileError as e:
         raise click.ClickException(str(e)) from e
     except (LobbyError, stage.StageError) as e:
         raise _fail(e) from e
@@ -204,6 +230,8 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         raise click.ClickException(f"Couldn't read or write a file: {e}") from e
 
     view.print_summary(batch)
+    for change in batch.limits_applied():
+        ui.info(f"Option limit applied: {escape(change)}")
     for g in batch.succeeded:
         ui.ok(f"Generation {g.number}: seed {g.seed_name or '?'} in {view.duration(g.elapsed)}: "
               f"{escape(str(g.output_zip))}")

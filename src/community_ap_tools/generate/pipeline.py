@@ -19,6 +19,7 @@ import yaml
 from ..lobby.client import LobbyClient, ProgressCallback
 from . import list_games as list_games_module
 from .meta import FilteredMeta, filter_meta, load_meta, write_meta
+from .limits import FittedLimits, fit_limits, load_limits, write_fitted
 from .stage import StageError, venv_python
 
 # apworlds the tool put in the stage's custom_worlds, so that the next room starts clean
@@ -127,8 +128,16 @@ def stage_version(stage: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def list_games(stage: Path) -> dict[str, list[str]]:
-    """Games the stage knows with the custom_worlds it has now, and each game's option names."""
+@dataclass
+class StageWorlds:
+    options: dict[str, list[str]]
+    """Each game the stage knows, with its option names"""
+    ranges: dict[str, dict[str, tuple[int, int]]] = field(default_factory=dict)
+    """Each game's number options, with their lowest and highest values"""
+
+
+def list_games(stage: Path) -> StageWorlds:
+    """Games the stage knows with the custom_worlds it has now, and each game's options."""
     script = Path(list_games_module.__file__)
     proc = subprocess.run(
         [str(venv_python(stage)), str(script)],
@@ -137,9 +146,13 @@ def list_games(stage: Path) -> dict[str, list[str]]:
         capture_output=True,
         text=True,
     )
+    ranges: dict[str, dict[str, tuple[int, int]]] = {}
     for line in proc.stdout.splitlines():
+        if line.startswith(list_games_module.RANGES_MARKER):
+            raw = json.loads(line[len(list_games_module.RANGES_MARKER):])
+            ranges = {game: {o: (r[0], r[1]) for o, r in options.items()} for game, options in raw.items()}
         if line.startswith(list_games_module.MARKER):
-            return json.loads(line[len(list_games_module.MARKER):])
+            return StageWorlds(json.loads(line[len(list_games_module.MARKER):]), ranges)
     output = (proc.stdout + proc.stderr).strip().splitlines()[-20:]
     raise StageError("Couldn't load Archipelago's worlds in the stage:\n" + "\n".join(output))
 
@@ -261,28 +274,41 @@ def select_apworlds(apworlds: list[Path], games: set[str]) -> ApworldSelection:
 class Preparation:
     meta: FilteredMeta
     apworlds: ApworldSelection
+    limits: FittedLimits
+    limits_path: Path | None
+    """The limits for the generations to apply, or None when none apply"""
     games: set[str]
     """Games in the room's YAMLs"""
     missing_games: set[str]
     """Games in the room's YAMLs that no world handles, even with every apworld installed"""
 
 
-def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path) -> Preparation:
-    """Gets the stage ready to generate the room: its apworlds, the meta file and host.yaml."""
+def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None) -> Preparation:
+    """Gets the stage ready to generate the room: its apworlds, the meta file, the option limits
+    and host.yaml."""
     from .parallel import ensure_host_yaml
 
     wanted = room_games(files.players_dir)
     selection = select_apworlds(files.apworlds, wanted)
     install_apworlds(stage, selection.installed)
-    games = list_games(stage)
-    if wanted - set(games) and selection.skipped:
+    worlds = list_games(stage)
+    if wanted - set(worlds.options) and selection.skipped:
         # A game's apworld was missed, so fall back to installing everything
         selection.installed_all = True
         install_apworlds(stage, selection.installed)
-        games = list_games(stage)
-    filtered = prepare_meta(meta_path, games, files.players_dir)
+        worlds = list_games(stage)
+    filtered = prepare_meta(meta_path, worlds.options, files.players_dir)
+    limits = load_limits(limits_path) if limits_path else {}
+    fitted = fit_limits(limits, wanted, worlds.options, worlds.ranges)
+    # Kept out of the players folder, where Generate.py would read it as a YAML
+    fitted_path = files.run_dir / "limits.json"
+    fitted_path.unlink(missing_ok=True)
+    if fitted.ranges:
+        write_fitted(fitted, fitted_path)
     ensure_host_yaml(stage)
-    return Preparation(meta=filtered, apworlds=selection, games=wanted, missing_games=wanted - set(games))
+    return Preparation(meta=filtered, apworlds=selection, limits=fitted,
+                       limits_path=fitted_path if fitted.ranges else None,
+                       games=wanted, missing_games=wanted - set(worlds.options))
 
 
 def describe_apworlds(selection: ApworldSelection) -> str:
@@ -301,6 +327,7 @@ def describe_apworlds(selection: ApworldSelection) -> str:
 def preparation_warnings(prepared: Preparation) -> list[str]:
     """Problems with the room's worlds that the user should know about before generating."""
     warnings = []
+    warnings.extend(prepared.limits.warnings)
     if prepared.apworlds.broken:
         names = ", ".join(sorted(a.name for a in prepared.apworlds.broken))
         warnings.append(f"Left out apworlds that aren't valid zips, so would stop Archipelago loading: {names}")

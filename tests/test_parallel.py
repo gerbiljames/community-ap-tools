@@ -171,19 +171,167 @@ def test_failure_reason_skips_exit_noise_and_lists_invalid_files(tmp_path):
     assert other.failure_reason() == ["FileNotFoundError: Zelda no Densetsu.sfc"]
 
 
-def test_generations_run_without_the_file_picker(tmp_path):
-    from community_ap_tools.generate.parallel import GENERATE_WITHOUT_FILE_PICKER
+def _run_generate(stage, *args, env=None):
+    import subprocess
+    from community_ap_tools.generate import run_generate
+    return subprocess.run([sys.executable, run_generate.__file__, *args], cwd=stage, capture_output=True,
+                          text=True, check=True, env={**os.environ, **(env or {})}).stdout
 
+
+def test_generations_run_without_the_file_picker(tmp_path):
     stage = tmp_path / "stage"
     stage.mkdir()
     (stage / "settings.py").write_text("no_gui = False\n")
     (stage / "Generate.py").write_text(
         "import sys, settings\nprint('no_gui', settings.no_gui, sys.argv)\n"
     )
-    import subprocess, sys
-    out = subprocess.run([sys.executable, "-c", GENERATE_WITHOUT_FILE_PICKER, "--seed", "5"],
-                         cwd=stage, capture_output=True, text=True, check=True).stdout
-    assert out.strip() == "no_gui True ['Generate.py', '--seed', '5']"
+    assert _run_generate(stage, "--seed", "5").strip() == "no_gui True ['Generate.py', '--seed', '5']"
+
+
+# Stand-ins for Archipelago's worlds and options, behaving as they do where it matters:
+# - an option rejects a value outside its range
+# - each table of options has its own type_hints, made once (Archipelago caches it per class)
+# - every world shares one progression_balancing class, and worlds can share a table of options
+# - Generate.py refuses to run once worlds was imported
+FAKE_WORLDS = """
+class Range:
+    range_start = 0
+    range_end = 1
+    default = 0
+    def __init__(self, value):
+        if value < self.range_start:
+            raise Exception(f"{value} is lower than minimum")
+        if value > self.range_end:
+            raise Exception(f"{value} is higher than maximum")
+        self.value = value
+
+class ProgressionBalancing(Range):
+    range_start = 0
+    range_end = 99
+    default = 50
+
+class NumberOfPieces(Range):
+    range_start = 4
+    range_end = 2000
+    default = 1000
+
+class OptionsMeta(type):
+    @property
+    def type_hints(cls):
+        if "_type_hints" not in cls.__dict__:
+            cls._type_hints = dict(cls.hints)
+        return cls._type_hints
+
+class JigsawOptions(metaclass=OptionsMeta):
+    hints = {"number_of_pieces": NumberOfPieces, "progression_balancing": ProgressionBalancing}
+
+class HadesOptions(metaclass=OptionsMeta):
+    hints = {"progression_balancing": ProgressionBalancing}
+
+class TwinOptions(metaclass=OptionsMeta):
+    hints = {"progression_balancing": ProgressionBalancing}
+
+class Jigsaw:
+    options_dataclass = JigsawOptions
+
+class Hades:
+    options_dataclass = HadesOptions
+
+class TwinA:
+    options_dataclass = TwinOptions
+
+class TwinB:
+    options_dataclass = TwinOptions
+
+class AutoWorldRegister:
+    world_types = {"Jigsaw": Jigsaw, "Hades": Hades, "Twin A": TwinA, "Twin B": TwinB}
+"""
+
+LIMITED_GENERATE = """
+import sys
+assert "worlds" not in sys.modules, "Worlds system should not be loaded before logging init."
+from worlds.AutoWorld import AutoWorldRegister, NumberOfPieces, ProgressionBalancing
+worlds = AutoWorldRegister.world_types
+def option(game, name):
+    return worlds[game].options_dataclass.type_hints[name]
+pieces = option("Jigsaw", "number_of_pieces")
+print("range", pieces.range_start, pieces.range_end, "default", pieces.default)
+print("still a", issubclass(pieces, NumberOfPieces), pieces.__name__)
+for value in (2000, 50, 1):
+    try:
+        print("value", value, pieces(value).value)
+    except Exception as e:
+        print("value", value, "rejected:", e)
+for game in ("Jigsaw", "Hades", "Twin A", "Twin B"):
+    balancing = option(game, "progression_balancing")
+    print("balancing", game, balancing.range_end, balancing(99).value)
+print("originals", NumberOfPieces.range_end, ProgressionBalancing.range_end)
+"""
+
+
+def test_option_limits_narrow_options_and_lower_values_outside_them(tmp_path):
+    from community_ap_tools.generate.run_generate import APPLIED_MARKER, LIMITS_ENV
+
+    stage = tmp_path / "stage"
+    (stage / "worlds").mkdir(parents=True)
+    (stage / "worlds" / "__init__.py").write_text("")
+    (stage / "worlds" / "AutoWorld.py").write_text(FAKE_WORLDS)
+    (stage / "settings.py").write_text("no_gui = False\n")
+    (stage / "Generate.py").write_text(LIMITED_GENERATE)
+    limits = tmp_path / "limits.json"
+    limits.write_text(json.dumps({
+        "Jigsaw": {"number_of_pieces": {"min": 10, "max": 500}, "progression_balancing": {"min": 0, "max": 50}},
+        "Twin A": {"progression_balancing": {"min": 0, "max": 20}},
+        "Not Installed": {"x": {"min": 1, "max": 2}},
+    }))
+
+    lines = _run_generate(stage, env={LIMITS_ENV: str(limits)}).splitlines()
+
+    assert "range 10 500 default 500" in lines
+    assert "still a True NumberOfPieces" in lines
+    assert "value 2000 500" in lines
+    assert "value 50 50" in lines
+    assert "value 1 10" in lines
+    reported = [json.loads(line[len(APPLIED_MARKER):]) for line in lines if line.startswith(APPLIED_MARKER)]
+    assert {"game": "Jigsaw", "option": "number_of_pieces", "value": 2000, "applied": 500} in reported
+    assert {"game": "Jigsaw", "option": "number_of_pieces", "value": 1, "applied": 10} in reported
+    # Only the limited game's options change, even where the class or table of options is shared
+    assert "balancing Jigsaw 50 50" in lines
+    assert "balancing Hades 99 99" in lines
+    assert "balancing Twin A 20 20" in lines
+    assert "balancing Twin B 99 99" in lines
+    assert "originals 2000 99" in lines
+
+    # Without limits, the worlds are as they were
+    unlimited = _run_generate(stage, env={LIMITS_ENV: ""}).splitlines()
+    assert "range 4 2000 default 1000" in unlimited
+    assert "value 2000 2000" in unlimited
+    assert "value 1 rejected: 1 is lower than minimum" in unlimited
+    assert not any(line.startswith(APPLIED_MARKER) for line in unlimited)
+
+
+def test_a_batch_lists_each_limited_value_once(tmp_path):
+    batch = new_batch(tmp_path / "stage", tmp_path / "Players", tmp_path / "batches", 2, seed=1)
+    change = {"game": "Jigsaw", "option": "number_of_pieces", "value": 1000, "applied": 500}
+    for generation in batch.generations:
+        generation.limited = [change, change]
+    batch.generations[0].limited.append({**change, "value": 600})
+    assert batch.limits_applied() == [
+        "Jigsaw: number_of_pieces 1000 became 500 (in 2 YAMLs)",
+        "Jigsaw: number_of_pieces 600 became 500",
+    ]
+
+
+def test_a_limited_value_is_recorded_and_logged_readably(tmp_path):
+    from community_ap_tools.generate.parallel import Generation
+    from community_ap_tools.generate.run_generate import APPLIED_MARKER
+
+    generation = Generation(1, tmp_path, tmp_path, tmp_path / "gen-1", None)
+    line = generation._limit_applied(json.dumps(
+        {"game": "Jigsaw", "option": "number_of_pieces", "value": 1000, "applied": 500}))
+    assert line == "Option limit: Jigsaw: number_of_pieces 1000 became 500\n"
+    assert generation.limited[0]["applied"] == 500
+    assert APPLIED_MARKER not in line
 
 
 def _pids_gone(pids, timeout=5.0):

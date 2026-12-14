@@ -38,7 +38,7 @@ cap
 5. **Archipelago:** clones that branch, or updates or switches the checkout to its newest commit, and installs its dependencies into a Python env.
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby.
 7. **Generate:**
-   - Installs the apworlds the room's games need into `custom_worlds`, and writes the meta file.
+   - Installs the apworlds the room's games need into `custom_worlds`, writes the meta file, and applies the option limits while generating.
    - Checks the ROMs the room's games need (see below), and asks for any it can't find.
    - Runs the generations, showing each one's progress, CPU and memory.
 8. **Done:** shows where each output zip is. The spoiler is inside each zip.
@@ -89,7 +89,7 @@ The same steps are available one at a time, for scripts:
 cap login <room URL or lobby URL>                 # log in with Discord, through the browser
 cap gen stage                                     # clone or update Archipelago, install its dependencies
 cap gen fetch <room URL or ID>                    # download the room's YAMLs and apworlds
-cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--roms DIR] [--no-stage] [--output DIR]
+cap gen run <room URL or ID> [--parallel N] [--seed N] [--meta FILE] [--limits FILE | --no-limits] [--roms DIR] [--no-stage] [--output DIR]
 cap logout                                        # log out on the lobby too
 ```
 
@@ -111,15 +111,26 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
   - If a room game still has no world, every apworld is installed after all.
   - Worlds already in the branch aren't in that zip, so the branch's own copy is used.
 - **Meta file:** sections for games that aren't installed are left out, because `Generate.py` stops on them. Options a world doesn't have are left out too, with a warning.
+- **Option limits:** only the limits for the room's games apply. One naming an option the world doesn't have, or one that isn't a number, is left out with a warning.
 - **Options:**
   - `--spoiler 1`
   - plando for bosses, items, connections and texts
   - allow-quantity off
   - server options from the stage's `host.yaml` defaults, plus the ROM paths
 
-### The meta file
+### The meta file and option limits
 
-[`meta.yaml`](meta.yaml) at the root of this repository is the Community AP meta file. `cap` downloads it from `main` on each run, so a change to it reaches everyone's `cap` without a new release. The last download is kept in the data folder, and used if a download fails. `--meta FILE` uses another file for one run.
+[`meta.yaml`](meta.yaml) and [`limits.yaml`](limits.yaml) at the root of this repository are the Community AP meta file and option limits. `cap` downloads both from `main` on each run, so a change to either reaches everyone's `cap` without a new release. The last downloads are kept in the data folder, and used if a download fails. `--meta FILE` and `--limits FILE` use other files for one run, and `--no-limits` generates with the worlds as they are.
+
+Option limits set the lowest and highest value a number option may take while `cap` generates, which the meta file can't express:
+
+```yaml
+Jigsaw:
+  number_of_pieces:
+    max: 500
+```
+
+Each option takes a `min`, a `max` or both. While generating, the option's range is narrowed to the limit, so random values roll within it, and a YAML asking for a value outside it gets the nearest allowed value instead of failing. `cap` lists each value it changed after the run, and so do each generation's log and `generations.json`. The lobby still checks YAMLs against the worlds' own ranges, so players can still ask for more.
 
 ## Where things go
 
@@ -130,7 +141,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 | Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/archipelago/` |
 | Each room's YAMLs, apworlds and generations | `~/.local/share/community-ap-tools/runs/<room id>/` |
 | ROMs | `~/.local/share/community-ap-tools/roms/` (`rom_dir` in `config.json`) |
-| The last downloaded meta file | `~/.local/share/community-ap-tools/meta/` (downloaded from `meta_url` in `config.json`) |
+| The last downloaded meta file and option limits | `~/.local/share/community-ap-tools/community/` (downloaded from `community_url` in `config.json`) |
 
 The checkout belongs to the tool. Every update resets it to the branch on the remote, so anything edited in it by hand is lost. Set `CAP_CONFIG_DIR` and `CAP_DATA_DIR` to use other folders.
 

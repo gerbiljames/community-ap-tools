@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from community_ap_tools.config import Config
+from community_ap_tools.generate.community import CommunityFileError
 from community_ap_tools.generate.meta import (
     MetaError,
     download_meta,
@@ -27,7 +28,7 @@ def test_the_repositorys_meta_file_loads():
 
 
 def test_cap_downloads_the_repositorys_meta_file():
-    assert Config().meta_url.endswith("/community-ap-tools/main/meta.yaml")
+    assert Config().community_file_url("meta.yaml").endswith("/community-ap-tools/main/meta.yaml")
 
 
 class FakeServer:
@@ -104,7 +105,7 @@ def test_a_failed_first_download_says_what_to_do(tmp_path, failure):
         server.fail = httpx.ConnectError("no network")
     else:
         server.content = b"just: yaml\n"
-    with pytest.raises(MetaError, match="--meta FILE"):
+    with pytest.raises(CommunityFileError, match="--meta FILE"):
         server.download(tmp_path)
     assert not (tmp_path / "meta.yaml").exists()
 

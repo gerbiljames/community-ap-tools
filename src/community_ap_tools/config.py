@@ -35,11 +35,14 @@ class Config:
     stage_dir: str = field(default_factory=lambda: str(data_dir() / "archipelago"))
     runs_dir: str = field(default_factory=lambda: str(data_dir() / "runs"))
     rom_dir: str = field(default_factory=lambda: str(data_dir() / "roms"))
-    # Where the Community AP meta.yaml is downloaded from
-    meta_url: str = "https://raw.githubusercontent.com/gerbiljames/community-ap-tools/main/meta.yaml"
+    # Where the community's meta.yaml and limits.yaml are downloaded from
+    community_url: str = "https://raw.githubusercontent.com/gerbiljames/community-ap-tools/main/"
 
-    def meta_cache_dir(self) -> Path:
-        return data_dir() / "meta"
+    def community_file_url(self, name: str) -> str:
+        return self.community_url.rstrip("/") + "/" + name
+
+    def community_cache_dir(self) -> Path:
+        return data_dir() / "community"
 
     @classmethod
     def path(cls) -> Path:

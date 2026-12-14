@@ -1,0 +1,6 @@
+# Option limits: the lowest and highest value a number option may take while cap generates a room.
+# A YAML asking for a value outside a limit gets the nearest allowed value, and random values roll
+# within it. Each option takes a `min`, a `max` or both.
+Jigsaw:
+  number_of_pieces:
+    max: 500

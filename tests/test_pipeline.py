@@ -1,3 +1,4 @@
+from community_ap_tools.generate.limits import FittedLimits
 import io
 import json
 import os
@@ -269,14 +270,14 @@ def test_prepare_generation_installs_everything_when_a_game_is_missed(tmp_path, 
 
     def fake_list_games(stage_path):
         installed = {p.name for p in (stage_path / "custom_worlds").iterdir()}
-        return {"Hidden Game": []} if "hidden.apworld" in installed else {}
+        return pipeline.StageWorlds({"Hidden Game": []} if "hidden.apworld" in installed else {})
 
     monkeypatch.setattr(pipeline, "list_games", fake_list_games)
     monkeypatch.setattr(pipeline, "prepare_meta", lambda meta, games, players_dir: None)
     import community_ap_tools.generate.parallel as parallel
     monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
 
-    prepared = pipeline.prepare_generation(stage, files, None)
+    prepared = pipeline.prepare_generation(stage, files, None, None)
 
     assert prepared.apworlds.installed_all
     assert prepared.missing_games == set()
@@ -288,6 +289,7 @@ def test_broken_apworlds_are_left_out(tmp_path):
     broken = tmp_path / "broken.apworld"
     broken.write_bytes(b"PK\x03\x04 this is not really a zip")
     prepared = pipeline.Preparation(meta=None, apworlds=pipeline.select_apworlds([good, broken], {"Hades"}),
+                                    limits=FittedLimits(), limits_path=None,
                                     games={"Hades"}, missing_games=set())
     assert prepared.apworlds.installed == [good]
     assert prepared.apworlds.broken == [broken]
