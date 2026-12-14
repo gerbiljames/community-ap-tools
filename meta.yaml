@@ -31,14 +31,8 @@ Hades:
   fatesanity: false
 TUNIC:
   grass_randomizer: false
-#Ocarina of Time:
-#  # Speeds up generation tremendously. Like 1600s shaved off of a 340 people gen
-#  hint_dist: async
 Hollow Knight:
   progression_balancing: 0
-#Clique:
-#  priority_locations:
-#    - "The Item on the Desk"
 A Short Hike:
   progression_balancing: 0
 Super Mario Land 2:
