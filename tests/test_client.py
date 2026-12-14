@@ -42,7 +42,7 @@ def test_other_redirect_means_a_lobby_without_tokens(client):
 
 @respx.mock
 def test_check_login(client):
-    route = respx.get(f"{LOBBY}/auth/cli/token")
+    route = respx.get(f"{LOBBY}/auth/tool/token")
     route.mock(return_value=httpx.Response(200, json={"username": "Kestrel"}))
     assert client.check_login() == "Kestrel"
 
@@ -53,7 +53,7 @@ def test_check_login(client):
 
 @respx.mock
 def test_revoke_token(client):
-    route = respx.delete(f"{LOBBY}/auth/cli/token")
+    route = respx.delete(f"{LOBBY}/auth/tool/token")
     route.mock(return_value=httpx.Response(204))
     assert client.revoke_token() is True
     assert route.calls.last.request.headers["authorization"] == "Bearer the-token"

@@ -1,10 +1,10 @@
 """Logging in to a lobby with Discord, through the user's browser.
 
 This is OAuth's flow for native apps (RFC 8252) with PKCE (RFC 7636). The CLI listens on
-127.0.0.1, makes a random verifier, and opens the lobby's `/auth/cli` page with the verifier's
+127.0.0.1, makes a random verifier, and opens the lobby's `/auth/tool` page with the verifier's
 SHA-256 as `code_challenge`. After the user logs in with Discord and confirms, the lobby sends the
 browser back to `http://127.0.0.1:<port>/callback` with a one-time code. The CLI exchanges the
-code and the verifier at `/auth/cli/token` for a token, which it sends as `Authorization: Bearer`.
+code and the verifier at `/auth/tool/token` for a token, which it sends as `Authorization: Bearer`.
 
 The token can only read, and the lobby forgets it once it hasn't been used for 90 days.
 """
@@ -130,7 +130,7 @@ class LoginFlow:
             "code_challenge": code_challenge(self._verifier),
             "label": label or default_label(),
         }
-        self.url = f"{lobby_url}/auth/cli?{urlencode(query)}"
+        self.url = f"{lobby_url}/auth/tool?{urlencode(query)}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     def start(self, open_browser: Callable[[str], object] = webbrowser.open) -> bool:
@@ -165,7 +165,7 @@ class LoginFlow:
                 transport=self._transport,
             ) as http:
                 response = http.post(
-                    f"{self.lobby_url}/auth/cli/token",
+                    f"{self.lobby_url}/auth/tool/token",
                     json={"code": code, "code_verifier": self._verifier},
                 )
         except httpx.HTTPError as e:

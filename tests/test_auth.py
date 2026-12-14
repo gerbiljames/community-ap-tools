@@ -17,7 +17,7 @@ LOBBY = "https://lobby.example.com"
 
 
 class FakeLobby:
-    """The lobby's `/auth/cli/token`: gives a token for `code` if the verifier matches the challenge
+    """The lobby's `/auth/tool/token`: gives a token for `code` if the verifier matches the challenge
     of the login, as the real one does."""
 
     def __init__(self, code: str = "the-code", token: str = "aplobby_token", username: str = "some user"):
@@ -30,7 +30,7 @@ class FakeLobby:
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         assert request.method == "POST"
-        assert str(request.url) == f"{LOBBY}/auth/cli/token"
+        assert str(request.url) == f"{LOBBY}/auth/tool/token"
         body = json.loads(request.content)
         if body["code"] != self.code:
             return httpx.Response(400, text="This login has expired or was already used: log in again")
@@ -58,7 +58,7 @@ def test_login_url_points_at_lobby():
     lobby = FakeLobby()
     flow = lobby.flow(label="cap on test")
     url = urlparse(flow.url)
-    assert (url.scheme, url.netloc, url.path) == ("https", "lobby.example.com", "/auth/cli")
+    assert (url.scheme, url.netloc, url.path) == ("https", "lobby.example.com", "/auth/tool")
     query = parse_qs(url.query)
     assert query["port"] == [str(flow.port)]
     assert query["state"] == [flow.state]

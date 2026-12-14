@@ -92,13 +92,13 @@ class LobbyClient:
 
     def check_login(self) -> str:
         """Who the token logs in as. Raises NotLoggedIn unless it still works."""
-        username = self._get_json("/auth/cli/token").get("username")
+        username = self._get_json("/auth/tool/token").get("username")
         return username if isinstance(username, str) and username else "?"
 
     def revoke_token(self) -> bool:
         """Logs the token out on the lobby. False if it had already expired or been revoked."""
         try:
-            response = self._http.delete("/auth/cli/token")
+            response = self._http.delete("/auth/tool/token")
         except httpx.HTTPError as e:
             raise LobbyError(f"Couldn't reach the lobby at {self.base_url}: {e}") from e
         if response.status_code in (401, 404):

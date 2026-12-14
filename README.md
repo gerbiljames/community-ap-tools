@@ -137,7 +137,7 @@ The checkout belongs to the tool. Every update resets it to the branch on the re
 
 The lobby only does Discord login in a browser, so `cap login` uses the browser flow other command line tools use (OAuth for native apps, with PKCE):
 
-1. `cap` listens on `127.0.0.1` and opens the lobby's `/auth/cli` page.
+1. `cap` listens on `127.0.0.1` and opens the lobby's `/auth/tool` page.
 2. You log in with Discord there if you aren't already. The page names the login ("cap on <your computer>") and you confirm.
 3. The lobby sends your browser back to `cap` with a one-time code, valid for two minutes.
 4. `cap` exchanges the code for a token, with a secret that never went through the browser, and keeps the token in `credentials.json`.
