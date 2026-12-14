@@ -32,6 +32,7 @@ Pokemon FireRed and LeafGreen:
   shuffle_interiors: false
   decouple_entrances_warps: false
 Pokemon HeartGold and SoulSilver:
+  progression_balancing: 50
   trainersanity: 0
 Pokemon Black and White:
   dexsanity: 0
