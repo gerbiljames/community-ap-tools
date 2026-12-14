@@ -24,7 +24,7 @@ from ..config import DEFAULT_BRANCH, Config, Credentials
 from ..lobby.auth import LoginError, LoginFlow
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
 from ..lobby.rooms import RoomRef, parse_room
-from . import pipeline, roms, stage, view
+from . import meta, pipeline, roms, stage, view
 from .parallel import Batch, new_batch, run_batch
 
 STEPS = 8
@@ -163,11 +163,15 @@ def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
 
 
 def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path | None,
-             branch: str | None) -> tuple[dict[str, Any], str]:
+             branch: str | None) -> tuple[dict[str, Any], str, meta.MetaSource]:
     ui.step(4, STEPS, "Check the room")
     with ui.console.status("Reading the room…"):
         info = client.room_info(room_id)
     ui.ok(f"Found [bold]{escape(str(info.get('name', '?')))}[/]")
+    with ui.console.status("Getting the meta file…"):
+        meta_source = meta.resolve_meta(meta_path, config.meta_cache_dir(), config.meta_url)
+    if meta_source.warning:
+        ui.warn(escape(meta_source.warning))
 
     if branch is None:
         branch = ask_branch(config.repo_url)
@@ -189,7 +193,7 @@ def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path 
     if staged:
         details.add_row("[dim]Branch's AP version[/]", escape(staged))
     details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]({escape(config.repo_url)})[/]")
-    details.add_row("[dim]Meta file[/]", escape(str(meta_path)) if meta_path else "Community AP meta.yaml (bundled)")
+    details.add_row("[dim]Meta file[/]", escape(meta_source.description))
     ui.console.print(Panel(details, border_style="cyan", expand=False))
     ui.console.print(table)
 
@@ -202,7 +206,7 @@ def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path 
 
     if not _ask(questionary.confirm("Generate this room?", default=True)):
         raise Cancelled("Not generating.")
-    return info, branch
+    return info, branch, meta_source
 
 
 MAX_PARALLEL = 64
@@ -317,7 +321,7 @@ def _roms(stage_path: Path, games: set[str], rom_dir: Path) -> None:
                     "its checksum doesn't match the version Archipelago needs")
 
 
-def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Path | None, seed: int | None,
+def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Path, seed: int | None,
               parallel: int, rom_dir: Path) -> Batch:
     ui.step(7, STEPS, "Generate")
     with ui.console.status("Loading Archipelago's worlds…"):
@@ -386,12 +390,12 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel:
         ref = _pick_room(config)
         room_id = ref.room_id
         client = _login(ref.lobby_url or "", credentials)
-        room, branch = _summary(client, room_id, config, meta_path, branch)
+        room, branch, meta_source = _summary(client, room_id, config, meta_path, branch)
         if parallel is None:
             parallel = ask_parallel()
         staged = _stage(config, branch, room)
         files = _download(client, room_id, config)
-        batch = _generate(staged, files, meta_path, seed, parallel, Path(config.rom_dir))
+        batch = _generate(staged, files, meta_source.path, seed, parallel, Path(config.rom_dir))
         _done(batch, room)
         return 0
     except KeyboardInterrupt:
@@ -410,6 +414,9 @@ def run_wizard(meta_path: Path | None = None, seed: int | None = None, parallel:
         return 1
     except pipeline.GenerationError as e:
         ui.error_panel("Generation failed", str(e))
+        return 1
+    except meta.MetaError as e:
+        ui.error_panel("No meta file", str(e))
         return 1
     except (LobbyError, stage.StageError) as e:
         ui.error_panel("Something went wrong", str(e))

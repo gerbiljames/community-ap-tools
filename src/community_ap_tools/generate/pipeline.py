@@ -144,7 +144,7 @@ def list_games(stage: Path) -> dict[str, list[str]]:
     raise StageError("Couldn't load Archipelago's worlds in the stage:\n" + "\n".join(output))
 
 
-def prepare_meta(meta_path: Path | None, games: dict[str, list[str]], players_dir: Path) -> FilteredMeta:
+def prepare_meta(meta_path: Path, games: dict[str, list[str]], players_dir: Path) -> FilteredMeta:
     filtered = filter_meta(load_meta(meta_path), games)
     write_meta(filtered.meta, players_dir / "meta.yaml")
     return filtered
@@ -267,7 +267,7 @@ class Preparation:
     """Games in the room's YAMLs that no world handles, even with every apworld installed"""
 
 
-def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path | None) -> Preparation:
+def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path) -> Preparation:
     """Gets the stage ready to generate the room: its apworlds, the meta file and host.yaml."""
     from .parallel import ensure_host_yaml
 

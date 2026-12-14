@@ -14,7 +14,7 @@ from .. import ui
 from ..config import Config, Credentials
 from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
 from ..lobby.rooms import RoomRef, parse_room
-from . import pipeline, roms, stage, view
+from . import meta, pipeline, roms, stage, view
 from .parallel import new_batch, run_batch
 from .wizard import MAX_PARALLEL, run_wizard
 
@@ -77,7 +77,7 @@ _PARALLEL = click.option(
 
 @click.group("gen", invoke_without_command=True)
 @click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Meta file to use instead of the bundled Community AP one.")
+              help="Meta file to use instead of the Community AP one, which is downloaded.")
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @click.option("--branch", help="Branch of Archipelago to generate with, instead of asking. Not saved.")
@@ -138,7 +138,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="Meta file to use instead of the bundled Community AP one.")
+              help="Meta file to use instead of the Community AP one, which is downloaded.")
 @click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
 @click.option("--output", type=click.Path(file_okay=False, path_type=Path),
               help="Folder to put this run's generations in. Defaults to the room's run folder.")
@@ -158,6 +158,10 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
     room_id = ref.room_id
     batch = None
     try:
+        meta_source = meta.resolve_meta(meta_path, config.meta_cache_dir(), config.meta_url)
+        if meta_source.warning:
+            ui.warn(escape(meta_source.warning))
+        ui.info(f"Meta file: {escape(meta_source.description)}")
         with _client(ref.lobby_url or "") as client:
             client.check_login()
             if no_stage:
@@ -168,7 +172,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
                 staged_path = _do_stage(config).path
             files = _do_fetch(config, client, room_id)
 
-        prepared = pipeline.prepare_generation(staged_path, files, meta_path)
+        prepared = pipeline.prepare_generation(staged_path, files, meta_source.path)
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
         for warning in pipeline.preparation_warnings(prepared):
             ui.warn(escape(warning))
@@ -189,6 +193,8 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         ui.warn("Cancelled.")
         sys.exit(130)
     except NotLoggedIn as e:
+        raise click.ClickException(str(e)) from e
+    except meta.MetaError as e:
         raise click.ClickException(str(e)) from e
     except (LobbyError, stage.StageError) as e:
         raise _fail(e) from e

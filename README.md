@@ -119,7 +119,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 
 ### The meta file
 
-`src/community_ap_tools/generate/meta.yaml` is the Community AP meta file, copied byte for byte from [gist Eijebong/2fb5aebac73d20a01b617d0e0f7e5531](https://gist.github.com/Eijebong/2fb5aebac73d20a01b617d0e0f7e5531), revision `5c2baea` (updated 2026-04-22). Keep it identical to the gist: `tests/test_meta.py` checks its hash. To update it, copy the new revision, then update the hash in the test and the revision here. `--meta FILE` uses another file for one run.
+[`meta.yaml`](meta.yaml) at the root of this repository is the Community AP meta file. `cap` downloads it from `main` on each run, so a change to it reaches everyone's `cap` without a new release. The last download is kept in the data folder, and used if a download fails. `--meta FILE` uses another file for one run.
 
 ## Where things go
 
@@ -130,6 +130,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 | Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/archipelago/` |
 | Each room's YAMLs, apworlds and generations | `~/.local/share/community-ap-tools/runs/<room id>/` |
 | ROMs | `~/.local/share/community-ap-tools/roms/` (`rom_dir` in `config.json`) |
+| The last downloaded meta file | `~/.local/share/community-ap-tools/meta/` (downloaded from `meta_url` in `config.json`) |
 
 The checkout belongs to the tool. Every update resets it to the branch on the remote, so anything edited in it by hand is lost. Set `CAP_CONFIG_DIR` and `CAP_DATA_DIR` to use other folders.
 
