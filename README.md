@@ -65,7 +65,7 @@ Each run goes in its own folder, `runs/<room id>/generations/<date-time>/`, with
 - `gen-N/`: each generation's output zip and `generate.log`
 - `generations.json`: the record of the run, with each generation's result, seed, time, peak memory and CPU. It's written even if the run is stopped with Ctrl-C.
 
-Ctrl-C stops every generation, along with any processes they started. `cap gen run` exits with 0 if at least one generation succeeded.
+To stop one generation while the others carry on, type its number and press Enter (Backspace and Esc correct a typo). It gets 5 seconds to exit before it's killed, and shows as cancelled. Ctrl-C stops every generation. Either way, any processes a generation started are stopped with it. `cap gen run` exits with 0 if at least one generation succeeded.
 
 ### ROMs
 

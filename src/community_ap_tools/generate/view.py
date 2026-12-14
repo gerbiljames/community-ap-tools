@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from types import TracebackType
 from typing import Callable
 
 from rich.console import Group, RenderableType
@@ -13,6 +14,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .. import ui
+from ..keys import KeyReader, NumberPrompt
 from .parallel import Batch, Generation, Status
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -33,6 +35,8 @@ def duration(seconds: float) -> str:
 
 
 def _status(generation: Generation) -> Text:
+    if generation.stopping:
+        return Text("■ stopping", style="yellow")
     if generation.status == Status.RUNNING:
         frame = _SPINNER[int(time.monotonic() * 8) % len(_SPINNER)]
         return Text(f"{frame} running", style="cyan")
@@ -109,29 +113,82 @@ def _batch_elapsed(batch: Batch) -> float:
     return max((g.elapsed for g in batch.generations), default=0.0)
 
 
+def stop_footer(prompt: str, message: str | None) -> Text:
+    """The line under the live view for stopping one generation."""
+    if prompt:
+        line = Text("Stop generation ", style="bold yellow") + Text(prompt, style="bold") + Text("▌", style="blink")
+        return line + Text("   Enter to stop it · Esc to cancel", style="dim")
+    line = Text(" To stop one generation, type its number and press Enter · Ctrl-C stops them all", style="dim")
+    if message:
+        line = Text(f" {message}", style="yellow") + Text("   ·") + line
+    return line
+
+
+def stop_requested_generations(batch: Batch, numbers: list[int]) -> str | None:
+    """Stops the generations with these numbers. Returns what to tell the user, if anything."""
+    message = None
+    for number in numbers:
+        generation = next((g for g in batch.generations if g.number == number), None)
+        if generation is None or generation.done:
+            message = f"There's no running generation {number}"
+        elif generation.stopping:
+            message = f"Generation {number} is already stopping"
+        else:
+            generation.request_stop()
+            message = f"Stopping generation {number}"
+    return message
+
+
 class LiveView:
-    """Shows the batch live in a terminal, or prints changes as lines when there's no terminal."""
+    """Shows the batch live in a terminal, or prints changes as lines when there's no terminal.
+
+    In a terminal, typing a generation's number and Enter stops just that generation."""
+
+    MESSAGE_SECONDS = 5.0
 
     def __init__(self, print_every: float = 30.0):
         self._live: Live | None = None
         self._last_print = 0.0
         self._print_every = print_every
         self._last_status: dict[int, Status] = {}
+        self._prompt = NumberPrompt()
+        self._keys: KeyReader | None = None
+        self._body: RenderableType = Text("Starting…", style="dim")
+        self._message: tuple[str, float] | None = None
 
     def __enter__(self) -> Callable[[Batch], None]:
         if ui.console.is_terminal:
-            live = Live(console=ui.console, refresh_per_second=4, transient=True)
+            self._keys = KeyReader(self._prompt).__enter__()
+            # Rendered on every refresh, so that what's typed shows straight away
+            live = Live(console=ui.console, refresh_per_second=8, transient=True, get_renderable=self._renderable)
             live.__enter__()
             self._live = live
         return self.update
 
-    def __exit__(self, *exc: object) -> None:
-        if self._live:
-            self._live.__exit__(*exc)
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 tb: TracebackType | None) -> None:
+        try:
+            if self._live:
+                self._live.__exit__(exc_type, exc, tb)
+        finally:
+            if self._keys:
+                self._keys.__exit__(exc_type, exc, tb)
+
+    def _renderable(self) -> RenderableType:
+        if not (self._keys and self._keys.active):
+            return self._body
+        message = None
+        if self._message and time.monotonic() - self._message[1] < self.MESSAGE_SECONDS:
+            message = self._message[0]
+        return Group(self._body, stop_footer(self._prompt.buffer, message))
 
     def update(self, batch: Batch) -> None:
         if self._live:
-            self._live.update(render(batch))
+            message = stop_requested_generations(batch, self._prompt.submitted())
+            if message:
+                self._message = (message, time.monotonic())
+            self._body = render(batch)
+            self._live.refresh()
             return
         # No terminal (piped or in a script): a line when a generation finishes, and every so often
         now = time.monotonic()

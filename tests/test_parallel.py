@@ -184,3 +184,89 @@ def test_generations_run_without_the_file_picker(tmp_path):
     out = subprocess.run([sys.executable, "-c", GENERATE_WITHOUT_FILE_PICKER, "--seed", "5"],
                          cwd=stage, capture_output=True, text=True, check=True).stdout
     assert out.strip() == "no_gui True ['Generate.py', '--seed', '5']"
+
+
+def _pids_gone(pids, timeout=5.0):
+    import psutil
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not any(psutil.pid_exists(p) and psutil.Process(p).status() != psutil.STATUS_ZOMBIE for p in pids):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_one_generation_can_be_stopped_while_the_others_carry_on(fake_stage, tmp_path):
+    from community_ap_tools.generate import view
+
+    stage, players = fake_stage
+    # Seed 98 succeeds after 1.5s; seed 99 runs for 30s and gets stopped
+    batch = new_batch(stage, players, tmp_path / "batches", 2, seed=98)
+    hanging = batch.generations[1]
+    messages = []
+
+    def on_update(b):
+        if hanging.status == Status.RUNNING and hanging.elapsed > 0.5 and hanging.stop_requested is None:
+            messages.append(view.stop_requested_generations(b, [2]))
+            messages.append(view.stop_requested_generations(b, [2, 7]))
+
+    started = time.monotonic()
+    run_batch(batch, on_update)
+
+    assert time.monotonic() - started < 10
+    assert [g.status for g in batch.generations] == [Status.SUCCEEDED, Status.CANCELLED]
+    assert messages == ["Stopping generation 2", "There's no running generation 7"]
+    assert "Stopped by you" in hanging.tail
+    pids = [int(p) for p in (hanging.folder / "pids").read_text().split()]
+    assert _pids_gone(pids)
+    record = json.loads((batch.folder / "generations.json").read_text())
+    assert [g["status"] for g in record["generations"]] == ["succeeded", "cancelled"]
+
+
+def test_a_generation_that_ignores_sigterm_is_killed(fake_stage, tmp_path, monkeypatch):
+    import community_ap_tools.generate.parallel as parallel
+
+    stage, players = fake_stage
+    (stage / "Generate.py").write_text(
+        "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "print('ignoring SIGTERM', flush=True)\ntime.sleep(60)\n"
+    )
+    monkeypatch.setattr(parallel, "STOP_GRACE", 0.5)
+    batch = new_batch(stage, players, tmp_path / "batches", 1, seed=None)
+    generation = batch.generations[0]
+
+    def on_update(_):
+        if "ignoring SIGTERM" in generation.tail and generation.stop_requested is None:
+            generation.request_stop()
+
+    started = time.monotonic()
+    run_batch(batch, on_update)
+    assert time.monotonic() - started < 10
+    assert generation.status == Status.CANCELLED
+
+
+def test_stopping_a_waiting_generation_cancels_it(tmp_path):
+    batch = new_batch(tmp_path / "stage", tmp_path / "Players", tmp_path / "batches", 1, seed=None)
+    batch.generations[0].request_stop()
+    assert batch.generations[0].status == Status.CANCELLED
+
+
+def test_number_prompt():
+    from community_ap_tools.keys import NumberPrompt
+
+    prompt = NumberPrompt()
+    prompt.feed("1x2")
+    assert prompt.buffer == "12"
+    prompt.feed("\x7f3\r")
+    assert prompt.buffer == "" and prompt.submitted() == [13]
+    assert prompt.submitted() == []
+    prompt.feed("4\x1b[A\n\n56789\r")  # Esc (from an arrow key) clears; empty Enter does nothing
+    assert prompt.submitted() == [5678]
+
+
+def test_stop_footer():
+    from community_ap_tools.generate.view import stop_footer
+
+    assert "type its number" in stop_footer("", None).plain
+    assert "Stop generation 3" in stop_footer("3", "ignored while typing").plain
+    assert stop_footer("", "Stopping generation 2").plain.startswith(" Stopping generation 2")

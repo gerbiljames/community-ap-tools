@@ -29,6 +29,8 @@ from .stage import venv_python
 PLANDO = "bosses,items,connections,texts"
 
 SAMPLE_INTERVAL = 0.5
+# How long a generation that was asked to stop gets to exit before it's killed
+STOP_GRACE = 5.0
 
 _SEED_FROM_ZIP = re.compile(r"^AP_(\d+)\.zip$")
 
@@ -96,6 +98,8 @@ class Generation:
         self.ended: float | None = None
         self.usage = Usage()
         self.tail: deque[str] = deque(maxlen=30)
+        self.stop_requested: float | None = None
+        """When the user asked for this generation to stop, while it's still exiting"""
         self._proc: subprocess.Popen[str] | None = None
         self._reader: threading.Thread | None = None
         # One psutil.Process per pid, kept so that cpu_percent() measures since the last sample
@@ -116,6 +120,10 @@ class Generation:
     @property
     def done(self) -> bool:
         return self.status in (Status.SUCCEEDED, Status.FAILED, Status.CANCELLED)
+
+    @property
+    def stopping(self) -> bool:
+        return self.status == Status.RUNNING and self.stop_requested is not None
 
     def command(self) -> list[str]:
         cmd = [
@@ -201,6 +209,8 @@ class Generation:
         if not self._proc or self.status != Status.RUNNING:
             return
         if self._proc.poll() is None:
+            if self.stop_requested is not None and time.monotonic() - self.stop_requested > STOP_GRACE:
+                self._signal(signal.SIGKILL)
             return
         if self._reader:
             self._reader.join()
@@ -208,6 +218,9 @@ class Generation:
         self.returncode = self._proc.returncode
         self.usage.rss = 0
         self.usage.cpu_percent = 0.0
+        if self.stop_requested is not None:
+            self.status = Status.CANCELLED
+            return
         zips = sorted(self.folder.glob("AP_*.zip"), key=lambda p: p.stat().st_mtime)
         if self.returncode == 0 and zips:
             self.status = Status.SUCCEEDED
@@ -219,7 +232,26 @@ class Generation:
             if self.returncode == 0:
                 self.tail.append("Generate.py finished but wrote no output zip")
 
-    def stop(self, grace: float = 5.0) -> None:
+    def request_stop(self) -> None:
+        """Asks the generation to stop without waiting for it: poll() sees it exit, and kills it
+        if it takes longer than STOP_GRACE. The others in the batch keep going."""
+        if self.status == Status.WAITING:
+            self.status = Status.CANCELLED
+            return
+        if self.status != Status.RUNNING or self.stop_requested is not None:
+            return
+        self.stop_requested = time.monotonic()
+        self.tail.append("Stopped by you")
+        self._signal(signal.SIGTERM)
+
+    def _signal(self, sig: signal.Signals) -> None:
+        if self._proc:
+            try:
+                os.killpg(self._proc.pid, sig)
+            except ProcessLookupError:
+                pass
+
+    def stop(self, grace: float = STOP_GRACE) -> None:
         """Stops the process and everything it started."""
         if not self._proc or self.status != Status.RUNNING:
             if self.status == Status.WAITING:
