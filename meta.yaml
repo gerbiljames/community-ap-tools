@@ -13,6 +13,7 @@ Pokemon Crystal:
   rematchsanity: false
   randomize_entrances: []
   grasssanity: off
+  battle_tower_sanity: off
   start_hints: []
 Pokemon Red and Blue:
   progression_balancing: 50
