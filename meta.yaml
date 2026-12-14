@@ -19,12 +19,17 @@ Pokemon Red and Blue:
   start_hints: []
 Pokemon FireRed and LeafGreen:
   progression_balancing: 50
+  # trainersanity up to 1.0.x; kanto_trainersanity and sevii_trainersanity from 1.1
   trainersanity: 0
+  kanto_trainersanity: 0
+  sevii_trainersanity: 0
   dexsanity: 0
   start_hints: []
   shuffle_buildings: "off"
   shuffle_interiors: false
   decouple_entrances_warps: false
+Pokemon HeartGold and SoulSilver:
+  trainersanity: 0
 Pokemon Black and White:
   dexsanity: 0
 Hades:
