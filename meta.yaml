@@ -22,6 +22,9 @@ Pokemon FireRed and LeafGreen:
   trainersanity: 0
   dexsanity: 0
   start_hints: []
+  shuffle_buildings: "off"
+  shuffle_interiors: false
+  decouple_entrances_warps: false
 Pokemon Black and White:
   dexsanity: 0
 Hades:
@@ -47,8 +50,10 @@ Sonic Adventure DX:
   gamma_enemy_sanity: 'false'
 Celeste (Open World):
   roomsanity: false
+  include_goldens: false
 A Hat in Time:
-  EnableDeathWish: 'false'
+  EnableDeathWish: false
+  MaxExtraTimePieces: 16
 Jigsaw:
   percentage_fillers_itempool: 0
 Yacht Dice:
@@ -56,3 +61,23 @@ Yacht Dice:
 Banjo-Tooie:
   # Prevent woth hinting which is slow in big multiworlds
   hint_clarity: clear
+Ship of Harkinian:
+  triggers:
+  - option_category: Ship of Harkinian
+    option_name: hint_clarity
+    option_result: clear
+    options:
+      Ship of Harkinian:
+        hint_clarity: ambiguous
+"Lego Star Wars: The Complete Saga":
+  goal_chapter_locations_mode: removed
+  episode_unlock_requirement: open
+  enable_bonus_locations: false
+The Wind Waker:
+  progression_long_sidequests: false
+  progression_spoils_trading: false
+  progression_treasure_charts: false
+  swift_sail: true
+  reveal_full_sea_chart: true
+  skip_rematch_bosses: true
+  randomize_enemies: false
