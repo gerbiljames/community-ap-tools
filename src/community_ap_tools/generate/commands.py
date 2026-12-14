@@ -1,0 +1,143 @@
+"""`cap gen …`: generation steps one at a time, for scripts. `cap gen` alone runs the wizard."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import click
+
+from rich.markup import escape
+
+from .. import ui
+from ..config import Config, Credentials
+from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
+from ..lobby.rooms import parse_room_id
+from . import pipeline, stage
+from .wizard import run_wizard
+
+
+def _client(config: Config) -> LobbyClient:
+    if not config.lobby_url:
+        raise click.ClickException("No lobby set up yet. Run `cap login --lobby-url URL` first.")
+    credential = Credentials().get(config.lobby_url)
+    if not credential:
+        raise click.ClickException(f"Not logged in to {config.lobby_url}. Run `cap login` first.")
+    return LobbyClient(config.lobby_url, credential.token)
+
+
+def _room_id(text: str) -> str:
+    try:
+        return parse_room_id(text)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from e
+
+
+def _do_stage(config: Config) -> stage.StageInfo:
+    with ui.spinner(f"Updating {config.branch}…") as update:
+        info = stage.update_checkout(Path(config.stage_dir), config.repo_url, config.branch,
+                                     lambda what, _: update(what))
+    ui.ok(f"{escape(config.branch)} at {info.commit[:9]} {escape(info.subject)}")
+    with ui.spinner("Checking Archipelago's dependencies…") as update:
+        installed = stage.ensure_env(info.path, on_line=update)
+    ui.ok("Dependencies installed" if installed else "Dependencies up to date")
+    return info
+
+
+def _do_fetch(config: Config, client: LobbyClient, room_id: str) -> pipeline.RoomFiles:
+    info = client.room_info(room_id)
+    ui.info(f"{escape(str(info.get('name', '?')))}: {len(info.get('yamls', []))} YAMLs, "
+            f"AP {escape(str(info.get('ap_version', '?')))}")
+    staged = pipeline.stage_version(Path(config.stage_dir))
+    if staged and str(info.get("ap_version")) != staged:
+        ui.warn(f"The room is on AP {info.get('ap_version')}, but the stage is on {staged}.")
+    files = pipeline.fetch_room(client, room_id, Path(config.runs_dir))
+    ui.ok(f"Downloaded {ui.plural(files.yaml_count, 'YAML')} and {ui.plural(len(files.apworlds), 'apworld')} "
+          f"to {escape(str(files.run_dir))}")
+    return files
+
+
+def _fail(e: Exception) -> click.ClickException:
+    if isinstance(e, pipeline.GenerationError):
+        tail = "\n".join(e.tail[-15:])
+        return click.ClickException(f"{e}\n{tail}\nFull log: {e.log_path}")
+    return click.ClickException(str(e))
+
+
+@click.group("gen", invoke_without_command=True)
+@click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Meta file to use instead of the bundled Community AP one.")
+@click.option("--seed", type=int, help="Seed to generate with.")
+@click.pass_context
+def gen(ctx: click.Context, meta_path: Path | None, seed: int | None) -> None:
+    """Generate a lobby room. Without a subcommand, walks you through it."""
+    if ctx.invoked_subcommand is None:
+        sys.exit(run_wizard(meta_path, seed))
+
+
+@gen.command("stage")
+@click.option("--repo", help="Git URL of Archipelago to generate with. Saved for later runs.")
+@click.option("--branch", help="Branch to generate with. Saved for later runs.")
+def stage_cmd(repo: str | None, branch: str | None) -> None:
+    """Clone or update Archipelago and install its dependencies."""
+    config = Config.load()
+    if repo or branch:
+        config.repo_url = repo or config.repo_url
+        config.branch = branch or config.branch
+        config.save()
+    try:
+        _do_stage(config)
+    except stage.StageError as e:
+        raise _fail(e) from e
+
+
+@gen.command("fetch")
+@click.argument("room")
+def fetch_cmd(room: str) -> None:
+    """Download a room's YAMLs and apworlds. ROOM is the room's URL or ID."""
+    config = Config.load()
+    room_id = _room_id(room)
+    try:
+        with _client(config) as client:
+            _do_fetch(config, client, room_id)
+    except LobbyError as e:
+        raise _fail(e) from e
+
+
+@gen.command("run")
+@click.argument("room")
+@click.option("--seed", type=int, help="Seed to generate with.")
+@click.option("--meta", "meta_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Meta file to use instead of the bundled Community AP one.")
+@click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
+@click.option("--output", type=click.Path(file_okay=False, path_type=Path),
+              help="Folder for the output zip. Defaults to the room's run folder.")
+def run_cmd(room: str, seed: int | None, meta_path: Path | None, no_stage: bool, output: Path | None) -> None:
+    """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID."""
+    config = Config.load()
+    room_id = _room_id(room)
+    try:
+        with _client(config) as client:
+            client.check_login()
+            if no_stage:
+                if not stage.venv_python(Path(config.stage_dir)).exists():
+                    raise click.ClickException("There's no stage yet: run without --no-stage once.")
+                staged_path = Path(config.stage_dir)
+            else:
+                staged_path = _do_stage(config).path
+            files = _do_fetch(config, client, room_id)
+
+        pipeline.install_apworlds(staged_path, files.apworlds)
+        filtered = pipeline.prepare_meta(meta_path, pipeline.list_games(staged_path), files.players_dir)
+        for game, option in filtered.dropped_options:
+            ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
+
+        output_dir = output or files.run_dir / "output"
+        ui.info("Generating…")
+        result = pipeline.generate(staged_path, files.players_dir, output_dir, files.run_dir / "generate.log",
+                                   seed, on_line=ui.output_line)
+    except NotLoggedIn as e:
+        raise click.ClickException(str(e)) from e
+    except (LobbyError, stage.StageError, pipeline.GenerationError) as e:
+        raise _fail(e) from e
+    ui.ok(f"Generated seed {result.seed or '?'} in {int(result.seconds)}s: {escape(str(result.output_zip))}")

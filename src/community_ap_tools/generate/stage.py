@@ -1,0 +1,187 @@
+"""Keeping a checkout of Archipelago, with a Python env, ready to generate with.
+
+The stage belongs to the tool: every update resets it to the branch on the remote, so anything
+edited in it by hand is lost.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterator
+
+# Archipelago 0.6.8 runs on 3.11 to 3.13, see its ModuleUpdate.py
+PYTHON_VERSION = "3.12"
+
+_ENV_STAMP = ".cap-env.json"
+
+LineCallback = Callable[[str], None]
+ProgressCallback = Callable[[str, float | None], None]
+"""Called with what git is doing and how far it is, from 0 to 100, when it says."""
+
+
+class StageError(Exception):
+    pass
+
+
+@dataclass
+class Tool:
+    name: str
+    found: bool
+    detail: str
+
+
+def check_tools() -> list[Tool]:
+    tools = []
+    for name, hint in (
+        ("git", "Install git with your package manager."),
+        ("uv", "Install uv: https://docs.astral.sh/uv/getting-started/installation/"),
+    ):
+        path = shutil.which(name)
+        tools.append(Tool(name, path is not None, path or hint))
+    return tools
+
+
+@dataclass
+class StageInfo:
+    path: Path
+    branch: str
+    commit: str
+    subject: str
+
+    @property
+    def python(self) -> Path:
+        return venv_python(self.path)
+
+
+def venv_python(stage: Path) -> Path:
+    if sys.platform == "win32":
+        return stage / ".venv" / "Scripts" / "python.exe"
+    return stage / ".venv" / "bin" / "python"
+
+
+def _read_chunks(stream) -> Iterator[str]:
+    """Lines of a process's output, also split on the carriage returns git uses for progress."""
+    buffer = b""
+    while chunk := stream.read1(4096):
+        buffer += chunk
+        *lines, buffer = re.split(rb"[\r\n]", buffer)
+        for line in lines:
+            if line.strip():
+                yield line.decode(errors="replace").rstrip()
+    if buffer.strip():
+        yield buffer.decode(errors="replace").rstrip()
+
+
+def run(cmd: list[str], cwd: Path | None = None, on_line: LineCallback | None = None) -> list[str]:
+    """Runs `cmd`, passing each output line to `on_line`. Raises StageError with the output if it fails."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PYTHONUNBUFFERED": "1"}
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
+    except FileNotFoundError as e:
+        raise StageError(f"{cmd[0]} isn't installed") from e
+
+    output: list[str] = []
+    assert proc.stdout is not None
+    try:
+        for line in _read_chunks(proc.stdout):
+            output.append(line)
+            if on_line:
+                on_line(line)
+    finally:
+        returncode = proc.wait()
+    if returncode != 0:
+        tail = "\n".join(output[-20:])
+        raise StageError(f"`{' '.join(cmd)}` failed with exit code {returncode}:\n{tail}")
+    return output
+
+
+_GIT_PROGRESS = re.compile(r"^(?:remote: )?([A-Za-z ]+):\s+(\d+)%")
+
+
+def _git_progress(progress: ProgressCallback | None) -> LineCallback | None:
+    if not progress:
+        return None
+
+    def on_line(line: str) -> None:
+        match = _GIT_PROGRESS.match(line)
+        if match:
+            progress(match.group(1).strip(), float(match.group(2)))
+        else:
+            progress(line, None)
+
+    return on_line
+
+
+def git(*args: str, cwd: Path, on_line: LineCallback | None = None) -> str:
+    return "\n".join(run(["git", *args], cwd=cwd, on_line=on_line)).strip()
+
+
+def update_checkout(
+    stage: Path, repo_url: str, branch: str, progress: ProgressCallback | None = None
+) -> StageInfo:
+    """Clones the branch into `stage`, or resets an existing clone to the branch's newest commit."""
+    on_line = _git_progress(progress)
+    if not (stage / ".git").exists():
+        if stage.exists() and any(stage.iterdir()):
+            raise StageError(f"{stage} isn't empty and isn't a git checkout, so it can't be used as the stage.")
+        stage.parent.mkdir(parents=True, exist_ok=True)
+        run(
+            ["git", "clone", "--progress", "--branch", branch, "--single-branch", repo_url, str(stage)],
+            on_line=on_line,
+        )
+    else:
+        git("remote", "set-url", "origin", repo_url, cwd=stage)
+        git("fetch", "--progress", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=stage, on_line=on_line)
+        git("checkout", "--force", "-B", branch, f"origin/{branch}", cwd=stage)
+        git("reset", "--hard", f"origin/{branch}", cwd=stage)
+
+    commit = git("rev-parse", "HEAD", cwd=stage)
+    subject = git("log", "-1", "--format=%s", cwd=stage)
+    return StageInfo(path=stage, branch=branch, commit=commit, subject=subject)
+
+
+def _requirements_hash(stage: Path) -> str:
+    digest = hashlib.sha256()
+    files = [stage / "requirements.txt", *sorted(stage.glob("worlds/*/requirements.txt"))]
+    for path in files:
+        if path.is_file():
+            digest.update(str(path.relative_to(stage)).encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def env_is_current(stage: Path) -> bool:
+    try:
+        stamp = json.loads((stage / _ENV_STAMP).read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return False
+    return venv_python(stage).exists() and stamp.get("requirements") == _requirements_hash(stage)
+
+
+def ensure_env(stage: Path, on_line: LineCallback | None = None, force: bool = False) -> bool:
+    """Creates the stage's Python env and installs Archipelago's requirements into it.
+
+    Skips the install when the requirements haven't changed since the last one. Returns whether
+    it installed anything.
+    """
+    if not force and env_is_current(stage):
+        return False
+
+    if not venv_python(stage).exists():
+        # --seed: Archipelago's ModuleUpdate installs requirements with pip
+        run(["uv", "venv", "--seed", "--python", PYTHON_VERSION, ".venv"], cwd=stage, on_line=on_line)
+
+    run([str(venv_python(stage)), "ModuleUpdate.py", "--yes"], cwd=stage, on_line=on_line)
+
+    (stage / _ENV_STAMP).write_text(json.dumps({"requirements": _requirements_hash(stage)}) + "\n")
+    return True

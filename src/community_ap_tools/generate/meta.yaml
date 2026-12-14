@@ -1,0 +1,58 @@
+meta_description: Why do I need to put a description in the meta file?
+Pokemon Emerald:
+  progression_balancing: 50
+  trainersanity: false
+  dexsanity: false
+  start_hints: []
+Pokemon Crystal:
+  progression_balancing: 35
+  dexsanity: 0
+  dexcountsanity: 0
+  kanto_trainersanity: 0
+  johto_trainersanity: 0
+  grasssanity: off
+  start_hints: []
+Pokemon Red and Blue:
+  progression_balancing: 50
+  trainersanity: 0
+  dexsanity: 0
+  start_hints: []
+Pokemon FireRed and LeafGreen:
+  progression_balancing: 50
+  trainersanity: 0
+  dexsanity: 0
+  start_hints: []
+Pokemon Black and White:
+  dexsanity: 0
+Hades:
+  fatesanity: false
+TUNIC:
+  grass_randomizer: false
+#Ocarina of Time:
+#  # Speeds up generation tremendously. Like 1600s shaved off of a 340 people gen
+#  hint_dist: async
+Hollow Knight:
+  progression_balancing: 0
+#Clique:
+#  priority_locations:
+#    - "The Item on the Desk"
+A Short Hike:
+  progression_balancing: 0
+Super Mario Land 2:
+  coinsanity: 'false'
+Sonic Adventure DX:
+  ring_capsule_sanity: 'false'
+  powerup_capsule_sanity: 'false'
+  sonic_enemy_sanity: 'false'
+  gamma_enemy_sanity: 'false'
+Celeste (Open World):
+  roomsanity: false
+A Hat in Time:
+  EnableDeathWish: 'false'
+Jigsaw:
+  percentage_fillers_itempool: 0
+Yacht Dice:
+  include_scores: []
+Banjo-Tooie:
+  # Prevent woth hinting which is slow in big multiworlds
+  hint_clarity: clear

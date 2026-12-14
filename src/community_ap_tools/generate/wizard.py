@@ -1,0 +1,305 @@
+"""The guided generation: `cap` with no arguments.
+
+Walks through every step with a default for each question, so that pressing Enter all the way
+generates the room the usual way.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import questionary
+from rich.markup import escape
+from rich.panel import Panel
+from rich.table import Table
+
+from .. import ui
+from ..config import Config, Credentials, normalize_lobby_url
+from ..lobby.auth import LoginError, LoginFlow
+from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn, check_reachable
+from ..lobby.rooms import parse_room_id
+from . import pipeline, stage
+
+STEPS = 8
+
+_PASTE = "__paste__"
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _ask(question: questionary.Question) -> Any:
+    # unsafe_ask raises KeyboardInterrupt on Ctrl-C, where ask() would return None
+    return question.unsafe_ask()
+
+
+def login_interactive(lobby_url: str, credentials: Credentials) -> str:
+    """Logs in through the browser and saves the token. Returns the token."""
+    flow = LoginFlow(lobby_url)
+    opened = flow.start()
+    if opened:
+        ui.info("Opened your browser on the lobby. Log in with Discord there, then confirm.")
+    else:
+        ui.warn("Couldn't open a browser. Open this link to log in:")
+    ui.console.print(f"  [link={flow.url}]{flow.url}[/link]", soft_wrap=True)
+    with ui.console.status("[bold]Waiting for you to approve in the browser…[/]"):
+        credential = flow.wait()
+    credentials.set(lobby_url, credential)
+    ui.ok(f"Logged in as [bold]{escape(credential.username)}[/]")
+    return credential.token
+
+
+def _preflight() -> None:
+    ui.step(1, STEPS, "Checking tools")
+    missing = False
+    for tool in stage.check_tools():
+        if tool.found:
+            ui.ok(f"{tool.name} [dim]{escape(tool.detail)}[/]")
+        else:
+            ui.fail(f"{tool.name} not found. {escape(tool.detail)}")
+            missing = True
+    if missing:
+        raise Cancelled("Install the missing tools, then run `cap` again.")
+    ui.ok(f"Python {stage.PYTHON_VERSION} [dim]is installed by uv for the stage if needed[/]")
+
+
+def _lobby(config: Config, credentials: Credentials) -> LobbyClient:
+    ui.step(2, STEPS, "Lobby")
+    while not config.lobby_url:
+        url = normalize_lobby_url(_ask(questionary.text(
+            "Lobby URL:",
+            instruction="(for example https://lobby.example.com)",
+            validate=lambda v: bool(v.strip()) or "Enter the lobby's URL",
+        )))
+        with ui.console.status("Checking the lobby…"):
+            problem = check_reachable(url)
+        if problem:
+            ui.fail(escape(problem))
+            continue
+        config.lobby_url = url
+        config.save()
+    ui.info(f"Lobby: [bold]{escape(config.lobby_url)}[/] [dim](change with `cap login --lobby-url …`)[/]")
+
+    credential = credentials.get(config.lobby_url)
+    if credential:
+        client = LobbyClient(config.lobby_url, credential.token)
+        try:
+            client.check_login()
+            ui.ok(f"Logged in as [bold]{escape(credential.username)}[/]")
+            return client
+        except NotLoggedIn:
+            client.close()
+            ui.warn("Your lobby login expired.")
+
+    if not _ask(questionary.confirm("Log in with Discord now?", default=True)):
+        raise Cancelled("A login is needed to download the room's YAMLs.")
+    token = login_interactive(config.lobby_url, credentials)
+    return LobbyClient(config.lobby_url, token)
+
+
+def _room_label(room: dict[str, Any], now: float) -> str:
+    close = room.get("close_date") or 0
+    when = datetime.fromtimestamp(close, tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    state = f"closed {when}" if close <= now else f"closes {when}"
+    locked = " · locked" if room.get("locked") else ""
+    return f"{room.get('name', '?')}  ·  {state}  ·  AP {room.get('ap_version', '?')}{locked}"
+
+
+def _pick_room(client: LobbyClient) -> str:
+    ui.step(3, STEPS, "Room")
+    with ui.console.status("Looking for rooms…"):
+        rooms = client.list_rooms()
+
+    if rooms:
+        now = time.time()
+        closed = sorted((r for r in rooms if (r.get("close_date") or 0) <= now), key=lambda r: -r["close_date"])
+        open_ = sorted((r for r in rooms if (r.get("close_date") or 0) > now), key=lambda r: r["close_date"])
+        choices = [questionary.Choice(_room_label(r, now), value=r["id"]) for r in closed + open_]
+        choices.append(questionary.Choice("Paste a room URL or ID…", value=_PASTE))
+        picked = _ask(questionary.select("Which room?", choices=choices, use_search_filter=len(choices) > 10,
+                                         use_jk_keys=False))
+        if picked != _PASTE:
+            return picked
+    elif rooms is None:
+        ui.info("Only lobby admins get a list of rooms, so paste the room's URL instead.")
+    else:
+        ui.info("No open or recently closed rooms on this lobby.")
+
+    def valid(text: str) -> bool | str:
+        try:
+            parse_room_id(text)
+            return True
+        except ValueError as e:
+            return str(e)
+
+    return parse_room_id(_ask(questionary.text("Room URL or ID:", validate=valid)))
+
+
+def _summary(client: LobbyClient, room_id: str, config: Config, meta_path: Path | None) -> dict[str, Any]:
+    ui.step(4, STEPS, "Check the room")
+    with ui.console.status("Reading the room…"):
+        info = client.room_info(room_id)
+
+    games = pipeline.summarize_room(info)
+    table = Table(show_header=True, header_style="bold", box=None, padding=(0, 2))
+    table.add_column("Game")
+    table.add_column("YAMLs", justify="right")
+    for game, count in games.items():
+        table.add_row(escape(game), str(count))
+
+    details = Table.grid(padding=(0, 2))
+    details.add_row("[dim]Room[/]", f"[bold]{escape(str(info.get('name', '?')))}[/]")
+    details.add_row("[dim]YAMLs[/]", f"{len(info.get('yamls', []))} in {len(games)} games")
+    details.add_row("[dim]Room's AP version[/]", escape(str(info.get("ap_version", "?"))))
+    staged = pipeline.stage_version(Path(config.stage_dir))
+    if staged:
+        details.add_row("[dim]Stage's AP version[/]", escape(staged))
+    details.add_row("[dim]Branch[/]", f"{escape(config.branch)} [dim]({escape(config.repo_url)})[/]")
+    details.add_row("[dim]Meta file[/]", escape(str(meta_path)) if meta_path else "Community AP meta.yaml (bundled)")
+    ui.console.print(Panel(details, border_style="cyan", expand=False))
+    ui.console.print(table)
+
+    if not info.get("yamls"):
+        raise Cancelled("This room has no YAMLs, so there's nothing to generate.")
+    if staged and str(info.get("ap_version")) != staged:
+        ui.warn(f"The room is on AP {escape(str(info.get('ap_version')))}, but the stage is on {escape(staged)}.")
+    if not info.get("locked"):
+        ui.warn("The room isn't locked, so players can still change their YAMLs.")
+
+    if not _ask(questionary.confirm("Generate this room?", default=True)):
+        raise Cancelled("Not generating.")
+    return info
+
+
+def _stage(config: Config) -> stage.StageInfo:
+    ui.step(5, STEPS, "Archipelago")
+    stage_dir = Path(config.stage_dir)
+    action = "Updating" if (stage_dir / ".git").exists() else "Cloning"
+    with ui.git_progress() as progress:
+        task = progress.add_task(f"{action} {escape(config.branch)}…", total=100)
+
+        def on_progress(what: str, percent: float | None) -> None:
+            if percent is not None:
+                progress.update(task, description=f"{action} {escape(config.branch)}: {escape(what)}", completed=percent)
+
+        info = stage.update_checkout(stage_dir, config.repo_url, config.branch, on_progress)
+    ui.ok(f"{escape(config.branch)} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]")
+
+    if stage.env_is_current(stage_dir):
+        ui.ok("Dependencies up to date, skipping the install")
+    else:
+        with ui.spinner("Installing Archipelago's dependencies (this takes a few minutes the first time)…") as update:
+            stage.ensure_env(stage_dir, on_line=update)
+        ui.ok("Dependencies installed")
+    return info
+
+
+def _download(client: LobbyClient, room_id: str, config: Config) -> pipeline.RoomFiles:
+    ui.step(6, STEPS, "Download")
+    with ui.download_progress() as progress:
+        yamls_task = progress.add_task("YAMLs", total=None)
+        apworlds_task = progress.add_task("apworlds", total=None, start=False)
+
+        def bar(task):
+            def on_progress(done: int, total: int | None) -> None:
+                progress.start_task(task)
+                progress.update(task, completed=done, total=total or done)
+            return on_progress
+
+        files = pipeline.fetch_room(client, room_id, Path(config.runs_dir), bar(yamls_task), bar(apworlds_task))
+    ui.ok(f"{ui.plural(files.yaml_count, 'YAML')}, {ui.plural(len(files.apworlds), 'apworld')}")
+    if files.apworlds:
+        ui.output_line(", ".join(a.stem for a in files.apworlds))
+    return files
+
+
+def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, meta_path: Path | None, seed: int | None):
+    ui.step(7, STEPS, "Generate")
+    pipeline.install_apworlds(staged.path, files.apworlds)
+    with ui.console.status("Loading Archipelago's worlds…"):
+        games = pipeline.list_games(staged.path)
+    filtered = pipeline.prepare_meta(meta_path, games, files.players_dir)
+    game_sections = [s for s in filtered.meta if s not in ("meta_description", None)]
+    ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the installed games)[/]")
+    if filtered.dropped_options:
+        listed = ", ".join(f"{g}: {o}" for g, o in filtered.dropped_options)
+        ui.warn(f"Left out meta options these worlds don't have: {escape(listed)}")
+
+    output_dir = files.run_dir / "output"
+    log_path = files.run_dir / "generate.log"
+    with ui.LogTail("Generate.py") as tail:
+        result = pipeline.generate(staged.path, files.players_dir, output_dir, log_path, seed, tail.add)
+    return result
+
+
+def _done(result: pipeline.GenerationResult, room: dict[str, Any]) -> None:
+    ui.step(8, STEPS, "Done")
+    minutes, seconds = divmod(int(result.seconds), 60)
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column()
+    # Paths are folded onto more lines rather than cut short, so they can still be copied
+    grid.add_column(overflow="fold")
+    grid.add_row("[dim]Room[/]", f"[bold]{escape(str(room.get('name', '?')))}[/]")
+    grid.add_row("[dim]Seed name[/]", result.seed or "?")
+    grid.add_row("[dim]Output[/]", escape(str(result.output_zip)))
+    grid.add_row("[dim]Spoiler[/]", "inside the output zip")
+    grid.add_row("[dim]Log[/]", escape(str(result.log_path)))
+    grid.add_row("[dim]Took[/]", f"{minutes}m {seconds:02d}s")
+    ui.console.print(Panel(grid, title="[bold green]Generated[/]", border_style="green", expand=False))
+
+    if sys.stdin.isatty() and _ask(questionary.confirm("Open the output folder?", default=False)):
+        opener = {"darwin": "open", "win32": "explorer"}.get(sys.platform, "xdg-open")
+        subprocess.Popen([opener, str(result.output_zip.parent)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_wizard(meta_path: Path | None = None, seed: int | None = None) -> int:
+    config = Config.load()
+    credentials = Credentials()
+    ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room on the "
+                               f"{escape(config.branch)} branch of Archipelago[/]", border_style="cyan"))
+    client: LobbyClient | None = None
+    log_path: Path | None = None
+    try:
+        _preflight()
+        client = _lobby(config, credentials)
+        room_id = _pick_room(client)
+        room = _summary(client, room_id, config, meta_path)
+        staged = _stage(config)
+        files = _download(client, room_id, config)
+        log_path = files.run_dir / "generate.log"
+        result = _generate(staged, files, meta_path, seed)
+        _done(result, room)
+        return 0
+    except KeyboardInterrupt:
+        ui.console.print()
+        ui.warn("Cancelled.")
+        return 130
+    except Cancelled as e:
+        ui.warn(str(e))
+        return 1
+    except NotLoggedIn as e:
+        credentials.remove(config.lobby_url or "")
+        ui.error_panel("Not logged in", str(e), hint="Run `cap` again to log in.")
+        return 1
+    except LoginError as e:
+        ui.error_panel("Login failed", str(e))
+        return 1
+    except pipeline.GenerationError as e:
+        ui.error_panel("Generation failed", str(e), e.tail, hint=f"Full log: {e.log_path}")
+        return 1
+    except (LobbyError, stage.StageError) as e:
+        ui.error_panel("Something went wrong", str(e), hint=f"Log: {log_path}" if log_path else None)
+        return 1
+    finally:
+        if client:
+            client.close()
+
+
+if __name__ == "__main__":
+    sys.exit(run_wizard())
