@@ -136,7 +136,7 @@ class LobbyClient:
         return dest
 
     def download_yamls(self, room_id: str, dest: Path, progress: ProgressCallback | None = None) -> Path:
-        """Zip of every YAML in the room, the one the lobby's own generator uses."""
+        """Zip of every YAML in the room."""
         return self._download(f"/room/{room_id}/yamls", dest, progress)
 
     def download_apworlds(self, room_id: str, dest: Path, progress: ProgressCallback | None = None) -> Path:

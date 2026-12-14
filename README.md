@@ -32,11 +32,11 @@ cap gen run <room URL or ID>          # all of the above, then generate
 cap logout                            # log out, on the lobby too
 ```
 
-`cap gen run --help` lists its options, such as `--parallel N` and `--seed N`.
+`cap gen run --help` lists its options, such as `--parallel N`, `--seed N` and `--spoiler N`.
 
 ## More
 
-- [Generating a room](docs/generating.md): the steps, parallel generations, ROMs, and how `cap` generates like the lobby does
+- [Generating a room](docs/generating.md): the steps, parallel generations, ROMs, and what `cap` does before generating
 - [The meta file and option limits](docs/meta-and-limits.md): the community settings every generation uses, kept in this repository
 - [Logging in](docs/logging-in.md): how `cap` logs in to the lobby, and how to log it out
 - [Where things go](docs/files.md): `cap`'s settings, downloads and generations on disk

@@ -71,7 +71,7 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 
 ## How generation works
 
-`cap` runs `Generate.py` the way the lobby's own generator does (`ap-worker/gen_wq.py` in Archipelago-lobby):
+`cap` downloads the room from the lobby, then runs Archipelago's `Generate.py` on it with these:
 
 - **YAMLs:** every YAML in the room, from `/room/<id>/yamls`.
 - **apworlds:** the ones the room's manifest resolves to, from `/room/<id>/worlds/download_all`. That's usually the whole index, so only the apworlds for the room's games are installed in the stage's `custom_worlds`, replacing the previous room's: loading all of them makes each generation about 4 times slower and heavier on memory.
@@ -81,7 +81,6 @@ The repository defaults to `https://github.com/gerbiljames/Archipelago-Crystal.g
 - **[Meta file](meta-and-limits.md):** only the sections for the room's games are kept. `Generate.py` stops on a section for a game that isn't installed, and warns about every other game's section for every YAML. Options a world doesn't have are left out too, with a warning.
 - **[Option limits](meta-and-limits.md#option-limits):** only the limits for the room's games apply. One naming an option the world doesn't have, or one that isn't a number, is left out with a warning.
 - **Options:**
-  - `--spoiler 1`
-  - plando for bosses, items, connections and texts
-  - allow-quantity off
-  - server options from the stage's `host.yaml` defaults, plus the ROM paths
+  - the basic spoiler, without the playthrough, which adds time on big rooms. `--spoiler N` on `cap gen` or `cap gen run` picks another level: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too.
+  - plando for bosses, items, connections and texts: Archipelago's default, plus items, which YAMLs in lobby rooms can use
+  - everything else from the stage's `host.yaml` defaults, plus the ROM paths

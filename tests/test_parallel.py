@@ -534,3 +534,14 @@ def test_number_prompt_ignores_function_and_arrow_keys():
     assert prompt.buffer == ""  # Esc (the start of F5) clears what was typed
     prompt.feed("\x1b3\r")  # a lone Esc, then a key
     assert prompt.submitted() == [3]
+
+
+def test_generations_write_the_spoiler_asked_for(tmp_path):
+    def spoiler_of(batch):
+        command = batch.generations[0].command()
+        return command[command.index("--spoiler") + 1]
+
+    assert spoiler_of(new_batch(tmp_path, tmp_path, tmp_path / "a", 1, seed=None)) == "1"
+    full = new_batch(tmp_path, tmp_path, tmp_path / "b", 2, seed=None, spoiler=3)
+    assert spoiler_of(full) == "3"
+    assert all(g.to_dict()["spoiler"] == 3 for g in full.generations)

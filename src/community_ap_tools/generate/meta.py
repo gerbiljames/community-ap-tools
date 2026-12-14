@@ -62,9 +62,8 @@ def filter_meta(meta: dict[Any, Any], games: dict[str, list[str]]) -> FilteredMe
     """Keeps only the sections and options Generate.py can apply.
 
     Generate.py stops with an error on a meta section for a game that isn't installed, or on an
-    option the game doesn't have, so the lobby's generator drops sections for games it doesn't
-    have. This also drops unknown options, so that a meta.yaml written for another version of a
-    world doesn't stop the generation.
+    option the game doesn't have, so those are dropped: a meta.yaml written for another version
+    of a world, or with games the stage doesn't have, still works.
     """
     result = FilteredMeta(meta={})
     for section, content in meta.items():

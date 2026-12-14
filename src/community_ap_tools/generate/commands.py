@@ -16,7 +16,7 @@ from ..lobby.client import LobbyClient, LobbyError, NotLoggedIn
 from ..lobby.rooms import RoomRef, parse_room
 from . import pipeline, roms, stage, view
 from .community import CommunityFileError, CommunityFiles
-from .parallel import new_batch, run_batch
+from .parallel import DEFAULT_SPOILER, new_batch, run_batch
 from .wizard import MAX_PARALLEL, run_wizard
 
 
@@ -84,6 +84,11 @@ _LIMITS = click.option(
     "--limits", "limits_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Option limits file to use instead of the Community AP one, which is downloaded.",
 )
+_SPOILER = click.option(
+    "--spoiler", type=click.IntRange(0, 3), default=DEFAULT_SPOILER, show_default=True,
+    help="Spoiler level: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too. "
+         "The playthrough adds time on big rooms.",
+)
 _NO_LIMITS = click.option("--no-limits", is_flag=True, help="Generate without the option limits.")
 
 
@@ -100,12 +105,13 @@ def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @click.option("--branch", help="Branch of Archipelago to generate with, instead of asking. Not saved.")
+@_SPOILER
 @click.pass_context
 def gen(ctx: click.Context, meta_path: Path | None, limits_path: Path | None, no_limits: bool,
-        seed: int | None, parallel: int | None, branch: str | None) -> None:
+        seed: int | None, parallel: int | None, branch: str | None, spoiler: int) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch))
+        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch, spoiler))
 
 
 @gen.command("stage")
@@ -159,6 +165,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 @_META
 @_LIMITS
 @_NO_LIMITS
+@_SPOILER
 @click.option("--no-stage", is_flag=True, help="Use the stage as it is, without updating it.")
 @click.option("--output", type=click.Path(file_okay=False, path_type=Path),
               help="Folder to put this run's generations in. Defaults to the room's run folder.")
@@ -166,7 +173,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
               help="Folder with the ROMs games like A Link to the Past need to generate. "
                    "Defaults to the roms folder in the tool's data folder.")
 def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None,
-            limits_path: Path | None, no_limits: bool, no_stage: bool, output: Path | None,
+            limits_path: Path | None, no_limits: bool, spoiler: int, no_stage: bool, output: Path | None,
             rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
 
@@ -207,7 +214,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         _check_roms(staged_path, prepared.games, rom_dir or Path(config.rom_dir))
 
         batch = new_batch(staged_path, files.players_dir, output or files.run_dir / "generations", parallel, seed,
-                          prepared.limits_path)
+                          prepared.limits_path, spoiler)
         ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")
         with view.LiveView() as on_update:
             run_batch(batch, on_update)

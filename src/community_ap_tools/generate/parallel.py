@@ -27,8 +27,11 @@ import psutil
 from . import run_generate
 from .stage import venv_python
 
-# The plando the lobby's generator allows, see gen_wq.py in Archipelago-lobby
+# Archipelago's default plando, and items: YAMLs in lobby rooms can plando items
 PLANDO = "bosses,items,connections,texts"
+# Archipelago's spoiler levels: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too.
+# Basic by default, as working out the playthrough adds time on big rooms.
+DEFAULT_SPOILER = 1
 
 SAMPLE_INTERVAL = 0.5
 # How long to wait for the rest of a finished generation's output
@@ -88,8 +91,9 @@ class Generation:
     """One Generate.py process."""
 
     def __init__(self, number: int, stage: Path, players_dir: Path, folder: Path, seed: int | None,
-                 limits_path: Path | None = None):
+                 limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER):
         self.number = number
+        self.spoiler = spoiler
         self.limits_path = limits_path
         self.limited: list[dict[str, Any]] = []
         """Values the option limits changed, each with its game, option, value and applied value"""
@@ -140,7 +144,7 @@ class Generation:
             "--player_files_path", str(self.players_dir),
             "--meta_file_path", str(self.players_dir / "meta.yaml"),
             "--outputpath", str(self.folder),
-            "--spoiler", "1",
+            "--spoiler", str(self.spoiler),
             "--plando", PLANDO,
         ]
         if self.seed is not None:
@@ -301,6 +305,7 @@ class Generation:
             "number": self.number,
             "status": self.status.value,
             "seed": self.seed,
+            "spoiler": self.spoiler,
             "seed_name": self.seed_name,
             "returncode": self.returncode,
             "seconds": round(self.elapsed, 1),
@@ -376,7 +381,7 @@ class Batch:
 
 
 def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, seed: int | None,
-              limits_path: Path | None = None) -> Batch:
+              limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER) -> Batch:
     """Generations for one run, each in its own folder under a new batch folder."""
     started = datetime.now()
     folder = batches_dir / started.strftime("%Y%m%d-%H%M%S")
@@ -392,6 +397,7 @@ def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, see
             folder=folder / f"gen-{i + 1}",
             seed=None if seed is None else seed + i,
             limits_path=limits_path,
+            spoiler=spoiler,
         )
         for i in range(count)
     ]
