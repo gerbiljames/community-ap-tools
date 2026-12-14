@@ -11,6 +11,7 @@ Pokemon Crystal:
   kanto_trainersanity: 0
   johto_trainersanity: 0
   rematchsanity: false
+  randomize_entrances: []
   grasssanity: off
   start_hints: []
 Pokemon Red and Blue:
