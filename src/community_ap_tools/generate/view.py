@@ -181,5 +181,8 @@ def print_summary(batch: Batch) -> None:
     )
     for g in batch.generations:
         if g.status == Status.FAILED:
-            last = escape(next((line for line in reversed(g.tail) if line.strip()), "no output"))
-            ui.fail(f"Generation {g.number} failed: [dim]{last}[/]  log: {escape(str(g.log_path))}")
+            first, *more = g.failure_reason()
+            ui.fail(f"Generation {g.number} failed: {escape(first)}")
+            for line in more:
+                ui.output_line(line)
+            ui.output_line(f"Log: {g.log_path}")

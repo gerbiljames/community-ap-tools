@@ -241,6 +241,16 @@ class Generation:
         self.returncode = self._proc.returncode
         self.status = Status.CANCELLED
 
+    def failure_reason(self) -> list[str]:
+        """The lines of the output that say why the generation failed, without Archipelago's exit noise."""
+        lines = [_strip_exit_noise(line) for line in self.tail]
+        lines = [line for line in lines if line.strip() and not _is_exit_noise(line)]
+        # Generate.py lists every invalid player file after this line, so show those too
+        for i, line in enumerate(lines):
+            if re.match(r"^\w*Error: Encountered \d+ error\(s\) in player files", line.strip()):
+                return [line, *[l for l in lines[i + 1:] if re.match(r"^\d+\. File ", l)]]
+        return lines[-1:] or ["no output"]
+
     def to_dict(self) -> dict[str, object]:
         return {
             "number": self.number,
@@ -251,8 +261,21 @@ class Generation:
             "seconds": round(self.elapsed, 1),
             "output_zip": str(self.output_zip) if self.output_zip else None,
             "log": str(self.log_path),
+            "failure": self.failure_reason() if self.status == Status.FAILED else None,
             **self.usage.to_dict(),
         }
+
+
+# What Archipelago prints when it exits after an error: it waits for Enter, which fails without stdin
+_EXIT_NOISE = ("Exception ignored in atexit callback", "EOFError: EOF when reading a line")
+
+
+def _strip_exit_noise(line: str) -> str:
+    return line.replace("Press enter to close.", "")
+
+
+def _is_exit_noise(line: str) -> bool:
+    return line.strip().startswith(_EXIT_NOISE)
 
 
 @dataclass

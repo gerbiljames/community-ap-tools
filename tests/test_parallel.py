@@ -139,3 +139,31 @@ def test_views_render(fake_stage, tmp_path):
 @pytest.mark.parametrize("seconds,text", [(5, "0:05"), (65, "1:05"), (3725, "1:02:05")])
 def test_duration(seconds, text):
     assert view.duration(seconds) == text
+
+
+def test_failure_reason_skips_exit_noise_and_lists_invalid_files(tmp_path):
+    from community_ap_tools.generate.parallel import Generation
+
+    g = Generation(1, tmp_path, tmp_path, tmp_path / "gen-1", None)
+    g.tail.extend([
+        "Traceback (most recent call last):",
+        '    raise ValueError(f"Encountered {len(player_errors)} error(s) in player files. "',
+        "ValueError: Encountered 2 error(s) in player files. See logs for full tracebacks.",
+        "",
+        "1. File A.yaml document #1 (with name: A) is invalid. Please fix your yaml.",
+        "Exception: No world found to handle game Minecraft.",
+        "2. File B.yaml document #1 (with name: B) is invalid. Please fix your yaml.",
+        " Which caused: Options.OptionError: Error generating option item_links in Timespinner",
+        "Press enter to close.Exception ignored in atexit callback: <built-in function input>",
+        "EOFError: EOF when reading a line",
+    ])
+    assert g.failure_reason() == [
+        "ValueError: Encountered 2 error(s) in player files. See logs for full tracebacks.",
+        "1. File A.yaml document #1 (with name: A) is invalid. Please fix your yaml.",
+        "2. File B.yaml document #1 (with name: B) is invalid. Please fix your yaml.",
+    ]
+
+    other = Generation(2, tmp_path, tmp_path, tmp_path / "gen-2", None)
+    other.tail.extend(["FileNotFoundError: Zelda no Densetsu.sfc", "Press enter to close.",
+                       "EOFError: EOF when reading a line"])
+    assert other.failure_reason() == ["FileNotFoundError: Zelda no Densetsu.sfc"]
