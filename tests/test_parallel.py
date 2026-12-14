@@ -555,3 +555,110 @@ def test_progression_balancing_can_be_skipped(tmp_path):
     skipped = new_batch(tmp_path, tmp_path, tmp_path / "b", 1, seed=None, progression_balancing=False).generations[0]
     assert "--skip_prog_balancing" in skipped.command()
     assert skipped.to_dict()["progression_balancing"] is False
+
+
+TRIGGER_WORLDS = """
+class Choice:
+    name_lookup = {0: "obscure", 1: "ambiguous", 2: "clear"}
+    default = 2
+
+class OptionsMeta(type):
+    @property
+    def type_hints(cls):
+        return {"hint_clarity": Choice}
+
+class SohOptions(metaclass=OptionsMeta):
+    pass
+
+class Soh:
+    options_dataclass = SohOptions
+
+class AutoWorldRegister:
+    world_types = {"Ship of Harkinian": Soh}
+"""
+
+# Rolls triggers the way Archipelago's Generate.py does: an option the YAML leaves out is rolled as
+# None, which then fails the YAML
+TRIGGER_GENERATE = """
+import copy, sys
+assert "worlds" not in sys.modules
+
+def roll_triggers(weights, triggers, valid_keys):
+    weights = copy.deepcopy(weights)
+    for trigger in triggers:
+        section = weights[trigger["option_category"]]
+        result = section.get(trigger["option_name"])
+        section[trigger["option_name"]] = result
+        if result == trigger["option_result"]:
+            section.update(trigger["options"][trigger["option_category"]])
+    return weights
+
+def roll_settings(weights):
+    game = weights["Ship of Harkinian"]
+    weights = roll_triggers(weights, game["triggers"], set())
+    value = weights["Ship of Harkinian"]["hint_clarity"]
+    if value is None:
+        raise KeyError('Could not find option "none" for "HintClarity"')
+    return value
+
+def main():
+    from worlds.AutoWorld import AutoWorldRegister
+    trigger = {"option_category": "Ship of Harkinian", "option_name": "hint_clarity", "option_result": "clear",
+               "options": {"Ship of Harkinian": {"hint_clarity": "ambiguous"}}}
+    for name, section in [("left out", {}), ("clear", {"hint_clarity": "clear"}),
+                          ("obscure", {"hint_clarity": "obscure"})]:
+        yaml = {"name": name, "Ship of Harkinian": {**section, "triggers": [trigger]}}
+        print(name, roll_settings(yaml), "kept" if yaml["Ship of Harkinian"] == {**section, "triggers": [trigger]}
+              else "changed")
+
+main()
+"""
+
+
+def test_triggers_use_the_default_for_an_option_a_yaml_leaves_out(tmp_path):
+    stage = tmp_path / "stage"
+    (stage / "worlds").mkdir(parents=True)
+    (stage / "worlds" / "__init__.py").write_text("")
+    (stage / "worlds" / "AutoWorld.py").write_text(TRIGGER_WORLDS)
+    (stage / "settings.py").write_text("no_gui = False\n")
+    (stage / "Generate.py").write_text(TRIGGER_GENERATE)
+
+    lines = _run_generate(stage).splitlines()
+
+    # Left out, the option is the default, clear, so the trigger makes it ambiguous
+    assert "left out ambiguous kept" in lines
+    assert "clear ambiguous kept" in lines
+    assert "obscure obscure kept" in lines
+
+
+def test_filling_trigger_defaults():
+    from community_ap_tools.generate.run_generate import default_value, fill_trigger_defaults
+
+    class Choice:
+        name_lookup = {0: "off", 1: "on"}
+        default = 1
+
+    class Number:
+        default = 3
+
+    class Options:
+        type_hints = {"choice": Choice, "number": Number}
+
+    class World:
+        options_dataclass = Options
+
+    assert default_value(Choice) == "on"
+    assert default_value(Number) == 3
+    worlds = {"Game": World}
+    weights = {"Game": {"number": 5}, "Other": {}}
+    triggers = [
+        {"option_category": "Game", "option_name": "choice"},
+        {"option_category": "Game", "option_name": "number"},  # set already
+        {"option_category": "Game", "option_name": "unknown"},
+        {"option_category": "Other", "option_name": "choice"},  # no such world
+        {"option_category": None, "option_name": "choice"},
+        "not a trigger",
+    ]
+    assert fill_trigger_defaults(weights, triggers, worlds) == ["Game: choice"]
+    assert weights == {"Game": {"number": 5, "choice": "on"}, "Other": {}}
+    assert fill_trigger_defaults(weights, None, worlds) == []

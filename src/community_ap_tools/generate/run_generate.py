@@ -1,18 +1,25 @@
-"""Runs Generate.py for `cap`, with the option limits applied.
+"""Runs Generate.py for `cap`, with the option limits applied and triggers made safe.
 
 Runs with the stage's Python, in the stage, so it only uses Python's own modules and Archipelago's,
 never `cap`'s. It turns off Archipelago's file picker: a missing ROM or other required file then
 fails straight away, rather than opening a window for each generation running at once.
 
-The limits can't be applied before Generate.py starts, because it refuses to run once `worlds` was
-imported. So an import hook applies them the moment `worlds` has loaded every world, the room's
-apworlds included, which is before any YAML is read.
+Neither change can be made before Generate.py starts, because it refuses to run once `worlds` was
+imported. So an import hook makes them the moment `worlds` has loaded every world, the room's
+apworlds included, which is before any YAML is read:
+- it applies the option limits;
+- it fills in the game's default for an option a trigger checks but a YAML leaves out. Archipelago
+  would otherwise set that option to nothing, which fails the YAML: a trigger in the meta file,
+  such as one turning clear hints into ambiguous ones, would break every YAML that doesn't
+  mention hints.
 """
 
 from __future__ import annotations
 
+import copy
 import importlib.machinery
 import json
+import logging
 import os
 import runpy
 import sys
@@ -81,14 +88,76 @@ def apply_limits(world_types: dict[str, Any], limits: dict[str, dict[str, dict[s
                 type_hints[name] = limited_option(option, game, name, limit["min"], limit["max"], report)
 
 
+def default_value(option: type) -> Any:
+    """The option's default as a YAML would write it: the name for a choice or toggle, such as
+    `clear` or `false`, otherwise the value itself."""
+    default = getattr(option, "default", None)
+    names = getattr(option, "name_lookup", None)
+    if isinstance(default, int) and not isinstance(default, bool) and isinstance(names, dict) and default in names:
+        return names[default]
+    return default
+
+
+def fill_trigger_defaults(weights: dict[str, Any], triggers: Any, world_types: dict[str, Any]) -> list[str]:
+    """Gives each option the triggers check in a game's section its default, where the YAML leaves
+    it out. Changes `weights`, and returns the options it filled in, as `game: option`."""
+    filled = []
+    for trigger in triggers if isinstance(triggers, list) else []:
+        if not isinstance(trigger, dict):
+            continue
+        game, name = trigger.get("option_category"), trigger.get("option_name")
+        if not isinstance(game, str) or not isinstance(name, str):
+            continue
+        section = weights.get(game)
+        world = world_types.get(game)
+        if not isinstance(section, dict) or name in section or world is None:
+            continue
+        option = world.options_dataclass.type_hints.get(name)
+        if option is not None:
+            section[name] = default_value(option)
+            filled.append(f"{game}: {name}")
+    return filled
+
+
+def _fill_defaults_before_triggers(generate: dict[str, Any], world_types: dict[str, Any]) -> None:
+    """Wraps Generate.py's roll_triggers, which its roll_settings looks up each time it's called."""
+    roll_triggers = generate.get("roll_triggers")
+    if not callable(roll_triggers):
+        return
+
+    def roll_triggers_with_defaults(weights: dict[str, Any], triggers: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            weights = copy.deepcopy(weights)
+            filled = fill_trigger_defaults(weights, triggers, world_types)
+        except Exception:  # never fail a YAML that Archipelago itself would have read
+            filled = []
+        if filled:
+            logging.info(f"cap: using the default for {', '.join(filled)}, which a trigger checks "
+                         f"but {weights.get('name', 'a YAML')!r} leaves out")
+        return roll_triggers(weights, triggers, *args, **kwargs)
+
+    generate["roll_triggers"] = roll_triggers_with_defaults
+
+
+def _generate_globals() -> dict[str, Any] | None:
+    """Generate.py's own globals, from the frame running it: run as a script, it isn't a module."""
+    frame = sys._getframe()
+    while frame is not None:
+        if os.path.basename(frame.f_code.co_filename) == "Generate.py" and "roll_settings" in frame.f_globals:
+            return frame.f_globals
+        frame = frame.f_back
+    return None
+
+
 def _report(change: dict[str, Any]) -> None:
     print(APPLIED_MARKER + json.dumps(change), flush=True)
 
 
-class _LimitWorldsWhenLoaded:
-    """Finds `worlds` as Python would, then applies the limits once it has run."""
+class _PrepareWhenWorldsLoad:
+    """Finds `worlds` as Python would, then once it has run, applies the limits and makes
+    triggers fill in defaults."""
 
-    def __init__(self, limits: dict[str, dict[str, dict[str, int]]]):
+    def __init__(self, limits: dict[str, dict[str, dict[str, int]]] | None):
         self.limits = limits
 
     def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
@@ -106,7 +175,11 @@ class _LimitWorldsWhenLoaded:
             exec_module(module)
             from worlds.AutoWorld import AutoWorldRegister
 
-            apply_limits(AutoWorldRegister.world_types, limits, _report)
+            if limits:
+                apply_limits(AutoWorldRegister.world_types, limits, _report)
+            generate = _generate_globals()
+            if generate is not None:
+                _fill_defaults_before_triggers(generate, AutoWorldRegister.world_types)
 
         loader.exec_module = exec_and_limit  # type: ignore[method-assign]
         return spec
@@ -118,10 +191,12 @@ def main() -> None:
     import settings  # type: ignore[import-not-found]
 
     settings.no_gui = True
+    limits = None
     limits_path = os.environ.get(LIMITS_ENV)
     if limits_path:
         with open(limits_path, encoding="utf-8") as f:
-            sys.meta_path.insert(0, _LimitWorldsWhenLoaded(json.load(f)))
+            limits = json.load(f)
+    sys.meta_path.insert(0, _PrepareWhenWorldsLoad(limits))
     sys.argv = ["Generate.py", *sys.argv[1:]]
     runpy.run_path("Generate.py", run_name="__main__")
 
