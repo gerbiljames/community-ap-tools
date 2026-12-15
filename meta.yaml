@@ -91,6 +91,6 @@ The Wind Waker:
 Metroid Fusion:
   EnableHints: false
 Links Awakening DX:
-  in_game_hints: 0
+  in_game_hints: false
 Links Awakening DX Beta:
   in_game_hint_count: 0
