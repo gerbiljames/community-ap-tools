@@ -7,20 +7,35 @@ cap
 `cap` walks you through generating a room step by step. Each question has a default, so pressing Enter all the way through generates the room the usual way:
 
 1. **Tools:** checks that git and uv are installed.
-2. **Room:** asks for the room's URL, copied from your browser on the room's page. The URL says which lobby the room is on, so there's no lobby question. Once a lobby has been used, the room's ID alone works too.
-3. **Log in:** if you aren't logged in to that lobby, logs you in with Discord in your browser.
+2. **Room:** asks whether to generate from a lobby room or from zips (see [Without logging in](#without-logging-in)). For a room, asks for its URL, copied from your browser on the room's page. The URL says which lobby the room is on, so there's no lobby question. Once a lobby has been used, the room's ID alone works too.
+3. **Log in:** if you aren't logged in to that lobby, logs you in with Discord in your browser. Zips need no login.
 4. **Check:**
    - Asks which branch of Archipelago to generate with, from the saved repository: `gerbiljames/Archipelago-Crystal` unless you changed it (see [Lobby, repository and branch](#lobby-repository-and-branch)). It defaults to `community-ap`, and branch names complete as you type. `cap` names the repository wherever it shows the branch.
    - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.
    - Asks how many generations to run in parallel (see [Several generations at once](#several-generations-at-once)).
    - Shows the settings it will generate with: progression balancing, the spoiler level, the option limits, and the seed. Answer yes to "Change any of these?" to change them for this run. The command line flags (`--no-progression-balancing`, `--spoiler N`, `--no-limits`, `--seed N`) set what it starts from.
 5. **Archipelago:** clones that branch, or updates or switches the checkout to its newest commit, and installs its dependencies into a Python env.
-6. **Download:** downloads the room's YAMLs and apworlds from the lobby.
+6. **Download:** downloads the room's YAMLs and apworlds from the lobby. With zips, they were unpacked at step 2 instead.
 7. **Generate:**
    - Installs the apworlds the room's games need into `custom_worlds`, writes the [meta file](meta-and-limits.md), and applies the [option limits](meta-and-limits.md#option-limits) while generating.
    - Checks the ROMs the room's games need (see [ROMs](#roms)), and asks for any it can't find.
    - Runs the generations, showing each one's progress, CPU and memory.
 8. **Done:** shows where each output zip is. The spoiler is inside each zip.
+
+## Without logging in
+
+Instead of a room, `cap` can generate from the two zips on a lobby room's pages, so you don't need to log in. Someone who can see the room downloads them:
+
+- **YAMLs:** on the room's page, **Download all YAMLs**.
+- **apworlds:** on the room's apworlds page, **Download all apworlds**. A room with only Archipelago's own games doesn't need this one.
+
+In the wizard, pick "Zips downloaded from a lobby room" at the Room step and give the paths. On the command line:
+
+```sh
+cap gen run --yamls yamls.zip --apworlds apworlds.zip
+```
+
+Everything else works as for a room. The zips don't say the room's AP version or whether it's locked, so `cap` can't warn about those. Each pair of zips gets its own folder in `runs`, named after the YAMLs zip, so running the same zips again uses the same folder. Any zip of apworlds works, not just the lobby's.
 
 ## Several generations at once
 

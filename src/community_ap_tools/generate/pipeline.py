@@ -5,6 +5,7 @@ The wizard and the `cap gen` commands both use these, and only differ in how the
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -95,6 +96,78 @@ def fetch_room(
     apworlds = _extract_flat(apworlds_zip, run_dir / "apworlds", ".apworld", prefix="custom_worlds/")
 
     return RoomFiles(run_dir=run_dir, players_dir=run_dir / "Players", apworlds=apworlds, yaml_count=len(players))
+
+
+class LocalFilesError(Exception):
+    """A zip given instead of a lobby room can't be used."""
+
+
+_APWORLDS_PREFIX = "custom_worlds/"
+
+
+def _check_zip(path: Path, what: str) -> None:
+    if not path.is_file():
+        raise LocalFilesError(f"There's no file at {path}")
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+    except (zipfile.BadZipFile, OSError) as e:
+        raise LocalFilesError(f"{path} isn't a zip, so it can't be the {what}: {e}") from e
+    if what == "YAMLs" and not any(n.lower().endswith(".yaml") for n in names):
+        raise LocalFilesError(f"{path} has no YAMLs in it")
+
+
+def local_run_dir(runs_dir: Path, yamls_zip: Path, apworlds_zip: Path | None) -> Path:
+    """The run folder for zips given instead of a room: named after the YAMLs zip, plus a hash of
+    both, so the same zips use the same folder."""
+    digest = hashlib.sha256()
+    for path in (yamls_zip, apworlds_zip):
+        digest.update(path.read_bytes() if path else b"")
+        digest.update(b"\0")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", yamls_zip.stem).strip("-.")[:40] or "yamls"
+    return runs_dir / f"local-{stem}-{digest.hexdigest()[:8]}"
+
+
+def unpack_local(yamls_zip: Path, apworlds_zip: Path | None, runs_dir: Path) -> RoomFiles:
+    """Unpacks zips downloaded from a lobby room's page, as fetch_room unpacks the ones it downloads.
+    The apworlds zip is the lobby's, with the apworlds in custom_worlds/, or any zip of apworlds."""
+    yamls_zip, apworlds_zip = yamls_zip.expanduser(), apworlds_zip.expanduser() if apworlds_zip else None
+    _check_zip(yamls_zip, "YAMLs")
+    if apworlds_zip:
+        _check_zip(apworlds_zip, "apworlds")
+    run_dir = local_run_dir(runs_dir, yamls_zip, apworlds_zip)
+    players = _extract_flat(yamls_zip, run_dir / "Players", ".yaml")
+    apworlds: list[Path] = []
+    if apworlds_zip:
+        with zipfile.ZipFile(apworlds_zip) as z:
+            lobby_layout = any(n.startswith(_APWORLDS_PREFIX) for n in z.namelist())
+        apworlds = _extract_flat(apworlds_zip, run_dir / "apworlds", ".apworld",
+                                 prefix=_APWORLDS_PREFIX if lobby_layout else "")
+    else:
+        shutil.rmtree(run_dir / "apworlds", ignore_errors=True)
+    return RoomFiles(run_dir=run_dir, players_dir=run_dir / "Players", apworlds=apworlds, yaml_count=len(players))
+
+
+def yaml_game_counts(players_dir: Path) -> dict[str, int]:
+    """How many YAMLs there are for each game, most first, as summarize_room counts a room's. A
+    YAML that rolls between games counts as "A or B"."""
+    counts: dict[str, int] = {}
+    for path in sorted(players_dir.glob("*.yaml")):
+        if path.name == "meta.yaml":
+            continue
+        try:
+            documents = [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8-sig")) if d is not None]
+        except (yaml.YAMLError, UnicodeDecodeError):
+            documents = []
+        # A YAML that can't be read still counts, as "?": Generate.py reports what's wrong with it
+        for document in documents or [None]:
+            game = document.get("game") if isinstance(document, dict) else None
+            if isinstance(game, dict):
+                rolled = sorted(str(name) for name, weight in game.items() if weight)
+                game = " or ".join(rolled) if rolled else None
+            label = game if isinstance(game, str) and game else "?"
+            counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower())))
 
 
 def install_apworlds(stage: Path, apworlds: list[Path]) -> None:

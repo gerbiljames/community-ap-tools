@@ -85,6 +85,15 @@ def _do_fetch(config: Config, client: LobbyClient, room_id: str) -> pipeline.Roo
     return files
 
 
+def _staged(config: Config, no_stage: bool, repo: str | None, branch: str | None) -> Path:
+    """The stage to generate with: updated, unless --no-stage."""
+    if no_stage:
+        if not stage.venv_python(Path(config.stage_dir)).exists():
+            raise click.ClickException("There's no stage yet: run without --no-stage once.")
+        return Path(config.stage_dir)
+    return _do_stage(config, repo, _branch_for_run(config, repo, branch)).path
+
+
 def _fail(e: Exception) -> click.ClickException:
     return click.ClickException(str(e))
 
@@ -193,7 +202,13 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 
 
 @gen.command("run")
-@click.argument("room")
+@click.argument("room", required=False)
+@click.option("--yamls", "yamls_zip", type=click.Path(dir_okay=False, exists=True, path_type=Path),
+              help="Generate from this zip of YAMLs instead of a lobby room, without logging in: the room "
+                   "page's Download all YAMLs.")
+@click.option("--apworlds", "apworlds_zip", type=click.Path(dir_okay=False, exists=True, path_type=Path),
+              help="With --yamls, the zip of apworlds to generate with: the room's Download all apworlds. "
+                   "Leave it out if the room only has Archipelago's own games.")
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @_META
@@ -210,10 +225,13 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path) -> None:
 @click.option("--roms", "rom_dir", type=click.Path(file_okay=False, path_type=Path),
               help="Folder with the ROMs games like A Link to the Past need to generate. "
                    "Defaults to the roms folder in the tool's data folder.")
-def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path | None,
+def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None, seed: int | None,
+            parallel: int | None, meta_path: Path | None,
             limits_path: Path | None, no_limits: bool, spoiler: int, no_balancing: bool, repo: str | None,
             branch: str | None, no_stage: bool, output: Path | None, rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
+
+    Or instead of ROOM, give --yamls and --apworlds: the zips from the room's page, which need no login.
 
     With --parallel N, runs N generations at once, each with its own seed, and shows each one's
     progress, CPU and memory. The exit code is 0 if at least one succeeded.
@@ -222,9 +240,14 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
     asked = _community_files(meta_path, limits_path, no_limits)
     if no_stage and (repo or branch):
         raise click.UsageError("--no-stage uses the stage as it is, so it can't go with --repo or --branch.")
+    if room and yamls_zip:
+        raise click.UsageError("Give a room or --yamls, not both.")
+    if not room and not yamls_zip:
+        raise click.UsageError("Give the room's URL or ID, or --yamls with the zip of its YAMLs.")
+    if apworlds_zip and not yamls_zip:
+        raise click.UsageError("--apworlds goes with --yamls: a room's apworlds come from the lobby.")
     config = Config.load()
-    ref = _room(room, config)
-    room_id = ref.room_id
+    ref = _room(room, config) if room else None
     batch = None
     try:
         resolved = asked.resolve(config)
@@ -232,15 +255,17 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
             ui.warn(escape(warning))
         ui.info(f"Meta file: {escape(resolved.meta.description)}")
         ui.info(f"Option limits: {escape(resolved.limits.description) if resolved.limits else 'none'}")
-        with _client(ref.lobby_url or "") as client:
-            client.check_login()
-            if no_stage:
-                if not stage.venv_python(Path(config.stage_dir)).exists():
-                    raise click.ClickException("There's no stage yet: run without --no-stage once.")
-                staged_path = Path(config.stage_dir)
-            else:
-                staged_path = _do_stage(config, repo, _branch_for_run(config, repo, branch)).path
-            files = _do_fetch(config, client, room_id)
+        if ref is None:
+            assert yamls_zip is not None
+            staged_path = _staged(config, no_stage, repo, branch)
+            files = pipeline.unpack_local(yamls_zip, apworlds_zip, Path(config.runs_dir))
+            ui.ok(f"Unpacked {ui.plural(files.yaml_count, 'YAML')} and {ui.plural(len(files.apworlds), 'apworld')} "
+                  f"to {escape(str(files.run_dir))}")
+        else:
+            with _client(ref.lobby_url or "") as client:
+                client.check_login()
+                staged_path = _staged(config, no_stage, repo, branch)
+                files = _do_fetch(config, client, ref.room_id)
 
         prepared = pipeline.prepare_generation(staged_path, files, resolved.meta.path, resolved.limits_path)
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
@@ -271,7 +296,7 @@ def run_cmd(room: str, seed: int | None, parallel: int | None, meta_path: Path |
         raise click.ClickException(str(e)) from e
     except CommunityFileError as e:
         raise click.ClickException(str(e)) from e
-    except (LobbyError, stage.StageError) as e:
+    except (LobbyError, stage.StageError, pipeline.LocalFilesError) as e:
         raise _fail(e) from e
     except zipfile.BadZipFile as e:
         raise click.ClickException(f"A file from the lobby isn't a valid zip: {e}. Run it again to download it again.") from e

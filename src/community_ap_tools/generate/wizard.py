@@ -12,7 +12,7 @@ import sys
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import questionary
 from prompt_toolkit.formatted_text import FormattedText
@@ -87,9 +87,76 @@ def _preflight() -> None:
     ui.ok(f"Python {stage.PYTHON_VERSION} [dim]is installed by uv for the stage if needed[/]")
 
 
-def _pick_room(config: Config) -> RoomRef:
-    """Asks for the room. Its URL says which lobby it's on, so there's no separate lobby question."""
+@dataclass
+class RoomView:
+    """What the wizard shows and checks about the room, whether from the lobby or from zips."""
+
+    name: str
+    games: dict[str, int]
+    yaml_count: int
+    ap_version: str | None = None
+    """None when it isn't known: zips don't say"""
+    locked: bool | None = None
+
+
+def lobby_room_view(info: dict[str, Any]) -> RoomView:
+    version = info.get("ap_version")
+    return RoomView(name=str(info.get("name", "?")), games=pipeline.summarize_room(info),
+                    yaml_count=len(info.get("yamls", [])), ap_version=str(version) if version else None,
+                    locked=bool(info.get("locked")))
+
+
+@dataclass
+class LocalRoom:
+    """Zips downloaded from a lobby room's page, already unpacked."""
+
+    files: pipeline.RoomFiles
+    view: RoomView
+
+
+def _existing_file(optional: bool) -> Callable[[str], bool | str]:
+    def valid(text: str) -> bool | str:
+        text = text.strip()
+        if not text:
+            return True if optional else "Enter the path to the zip"
+        return Path(text).expanduser().is_file() or "There's no file there"
+    return valid
+
+
+def _pick_zips(config: Config) -> LocalRoom:
+    """Asks for the zips from a lobby room's page, and unpacks them."""
+    ui.info("On the room's page, use [bold]Download all YAMLs[/], and on its apworlds page "
+            "[bold]Download all apworlds[/].")
+    while True:
+        yamls_zip = Path(_ask(questionary.path("YAMLs zip:", validate=_existing_file(False))).strip()).expanduser()
+        apworlds_answer = _ask(questionary.path(
+            "apworlds zip (leave empty if the room only has Archipelago's own games):",
+            validate=_existing_file(True),
+        )).strip()
+        apworlds_zip = Path(apworlds_answer).expanduser() if apworlds_answer else None
+        try:
+            with ui.console.status("Unpacking…"):
+                files = pipeline.unpack_local(yamls_zip, apworlds_zip, Path(config.runs_dir))
+        except pipeline.LocalFilesError as e:
+            ui.fail(escape(str(e)))
+            continue
+        view = RoomView(name=yamls_zip.name, games=pipeline.yaml_game_counts(files.players_dir),
+                        yaml_count=files.yaml_count)
+        ui.ok(f"{ui.plural(files.yaml_count, 'YAML')}, {ui.plural(len(files.apworlds), 'apworld')} "
+              f"[dim]({escape(str(files.run_dir))})[/]")
+        return LocalRoom(files=files, view=view)
+
+
+def _pick_room(config: Config) -> RoomRef | LocalRoom:
+    """Asks for the room. Its URL says which lobby it's on, so there's no separate lobby question.
+    Or instead of a room, the zips from its page, which need no login."""
     ui.step(2, STEPS, "Room")
+    source = _ask(questionary.select("Generate from:", choices=[
+        questionary.Choice("A lobby room (log in with Discord)", value="lobby"),
+        questionary.Choice("Zips downloaded from a lobby room (no login)", value="zips"),
+    ]))
+    if source == "zips":
+        return _pick_zips(config)
     saved_lobby = config.lobby_url
 
     def valid(text: str) -> bool | str:
@@ -177,12 +244,10 @@ def ask_branch(repo_url: str, default: str = DEFAULT_BRANCH) -> str:
     return answer.strip()
 
 
-def _summary(client: LobbyClient, room_id: str, config: Config, community: CommunityFiles,
-             repo_url: str, branch: str | None) -> tuple[dict[str, Any], str, ResolvedFiles]:
+def _summary(load_room: Callable[[], RoomView], config: Config, community: CommunityFiles,
+             repo_url: str, branch: str | None) -> tuple[RoomView, str, ResolvedFiles]:
     ui.step(4, STEPS, "Check the room")
-    with ui.console.status("Reading the room…"):
-        info = client.room_info(room_id)
-    ui.ok(f"Found [bold]{escape(str(info.get('name', '?')))}[/]")
+    room = load_room()
     with ui.console.status("Getting the meta file and option limits…"):
         resolved = community.resolve(config)
     for warning in resolved.warnings:
@@ -191,7 +256,7 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
     if branch is None:
         branch = ask_branch(repo_url, _default_branch(config, repo_url))
 
-    games = pipeline.summarize_room(info)
+    games = room.games
     table = Table(show_header=True, header_style="bold", box=None, padding=(0, 2))
     table.add_column("Game")
     table.add_column("YAMLs", justify="right")
@@ -199,9 +264,10 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
         table.add_row(escape(game), str(count))
 
     details = Table.grid(padding=(0, 2))
-    details.add_row("[dim]Room[/]", f"[bold]{escape(str(info.get('name', '?')))}[/]")
-    details.add_row("[dim]YAMLs[/]", f"{len(info.get('yamls', []))} in {len(games)} games")
-    details.add_row("[dim]Room's AP version[/]", escape(str(info.get("ap_version", "?"))))
+    details.add_row("[dim]Room[/]", f"[bold]{escape(room.name)}[/]")
+    details.add_row("[dim]YAMLs[/]", f"{room.yaml_count} in {ui.plural(len(games), 'game')}")
+    if room.ap_version:
+        details.add_row("[dim]Room's AP version[/]", escape(room.ap_version))
     # The stage's version only says something about this branch if the stage is already on it
     stage_dir = Path(config.stage_dir)
     on_branch = stage.current_branch(stage_dir) == branch and stage.same_repo(stage.current_repo(stage_dir) or "", repo_url)
@@ -214,16 +280,16 @@ def _summary(client: LobbyClient, room_id: str, config: Config, community: Commu
     ui.console.print(Panel(details, border_style="cyan", expand=False))
     ui.console.print(table)
 
-    if not info.get("yamls"):
+    if not room.yaml_count:
         raise Cancelled("This room has no YAMLs, so there's nothing to generate.")
-    if staged and str(info.get("ap_version")) != staged:
-        ui.warn(f"The room is on AP {escape(str(info.get('ap_version')))}, but {escape(branch)} is on {escape(staged)}.")
-    if not info.get("locked"):
+    if staged and room.ap_version and room.ap_version != staged:
+        ui.warn(f"The room is on AP {escape(room.ap_version)}, but {escape(branch)} is on {escape(staged)}.")
+    if room.locked is False:
         ui.warn("The room isn't locked, so players can still change their YAMLs.")
 
     if not _ask(questionary.confirm("Generate this room?", default=True)):
         raise Cancelled("Not generating.")
-    return info, branch, resolved
+    return room, branch, resolved
 
 
 MAX_PARALLEL = 64
@@ -319,7 +385,7 @@ def ask_parallel(default: int = 1) -> int:
     return count
 
 
-def _stage(config: Config, repo_url: str, branch: str, room: dict[str, Any]) -> stage.StageInfo:
+def _stage(config: Config, repo_url: str, branch: str, room: RoomView) -> stage.StageInfo:
     ui.step(5, STEPS, "Archipelago")
     stage_dir = Path(config.stage_dir)
     switching = (stage.current_branch(stage_dir) not in (None, branch)
@@ -337,8 +403,8 @@ def _stage(config: Config, repo_url: str, branch: str, room: dict[str, Any]) -> 
     version = pipeline.stage_version(stage_dir)
     ui.ok(f"{described} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]"
           + (f" [dim](AP {escape(version)})[/]" if version else ""))
-    if version and str(room.get("ap_version")) != version:
-        ui.warn(f"The room is on AP {escape(str(room.get('ap_version')))}, but {escape(branch)} is on {escape(version)}.")
+    if version and room.ap_version and room.ap_version != version:
+        ui.warn(f"The room is on AP {escape(room.ap_version)}, but {escape(branch)} is on {escape(version)}.")
 
     if stage.env_is_current(stage_dir):
         ui.ok("Dependencies up to date, skipping the install")
@@ -441,13 +507,13 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
     return batch
 
 
-def _done(batch: Batch, room: dict[str, Any]) -> None:
+def _done(batch: Batch, room: RoomView) -> None:
     ui.step(8, STEPS, "Done")
     grid = Table.grid(padding=(0, 2))
     grid.add_column()
     # Paths are folded onto more lines rather than cut short, so they can still be copied
     grid.add_column(overflow="fold")
-    grid.add_row("[dim]Room[/]", f"[bold]{escape(str(room.get('name', '?')))}[/]")
+    grid.add_row("[dim]Room[/]", f"[bold]{escape(room.name)}[/]")
     succeeded = batch.succeeded
     grid.add_row("[dim]Succeeded[/]", f"{len(succeeded)} of {len(batch.generations)}")
     for g in succeeded:
@@ -475,16 +541,31 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
                progression_balancing: bool = True) -> int:
     config = Config.load()
     credentials = Credentials()
-    ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a lobby room with any branch "
+    ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a Community AP with any branch "
                                "of Archipelago[/]", border_style="cyan"))
     client: LobbyClient | None = None
     try:
         _preflight()
-        ref = _pick_room(config)
-        room_id = ref.room_id
-        client = _login(ref.lobby_url or "", credentials)
+        picked = _pick_room(config)
+        if isinstance(picked, LocalRoom):
+            ui.step(3, STEPS, "Log in")
+            ui.ok("Not needed for zips")
+            local = picked
+
+            def load_room() -> RoomView:
+                return local.view
+        else:
+            room_id = picked.room_id
+            lobby = _login(picked.lobby_url or "", credentials)
+            client = lobby
+
+            def load_room() -> RoomView:
+                with ui.console.status("Reading the room…"):
+                    view = lobby_room_view(lobby.room_info(room_id))
+                ui.ok(f"Found [bold]{escape(view.name)}[/]")
+                return view
         repo_url = repo or config.repo_url
-        room, branch, resolved = _summary(client, room_id, config, community or CommunityFiles(), repo_url, branch)
+        room, branch, resolved = _summary(load_room, config, community or CommunityFiles(), repo_url, branch)
         if parallel is None:
             parallel = ask_parallel()
         settings = ask_settings(RunSettings(seed=seed, spoiler=spoiler, progression_balancing=progression_balancing,
@@ -493,7 +574,14 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         if not settings.option_limits:
             resolved = dataclasses.replace(resolved, limits=None)
         staged = _stage(config, repo_url, branch, room)
-        files = _download(client, room_id, config)
+        if isinstance(picked, LocalRoom):
+            ui.step(6, STEPS, "Files")
+            files = picked.files
+            ui.ok(f"Using the {ui.plural(files.yaml_count, 'YAML')} and {ui.plural(len(files.apworlds), 'apworld')} "
+                  "from the zips")
+        else:
+            assert client is not None
+            files = _download(client, picked.room_id, config)
         batch = _generate(staged, files, resolved, settings.seed, parallel, Path(config.rom_dir), settings.spoiler,
                           settings.progression_balancing)
         _done(batch, room)
@@ -520,6 +608,9 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         return 1
     except (LobbyError, stage.StageError) as e:
         ui.error_panel("Something went wrong", str(e))
+        return 1
+    except pipeline.LocalFilesError as e:
+        ui.error_panel("Couldn't use the zips", str(e))
         return 1
     except zipfile.BadZipFile as e:
         ui.error_panel("Bad download", f"A file from the lobby isn't a valid zip: {e}",
