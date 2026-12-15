@@ -2,7 +2,7 @@
 
 The user keeps their ROMs in one folder. Before generating, the stage works out which ROMs the
 room's games need (see rom_helper.py), matches them against that folder with Archipelago's own
-checks, and writes the ones it finds into the stage's host.yaml.
+checks, and writes the ones it finds into the run's host.yaml.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import rom_helper
-from .stage import StageError, venv_python
+from .stage import StageError, archipelago_env, venv_python
 
 
 @dataclass
@@ -35,8 +35,9 @@ class RomNeed:
         return self.status in ("missing", "invalid")
 
 
-def check_roms(stage: Path, games: set[str], rom_dir: Path) -> list[RomNeed]:
-    """The ROMs the games need, with the ones found in rom_dir saved to the stage's host.yaml."""
+def check_roms(stage: Path, games: set[str], rom_dir: Path, user_dir: Path | None = None) -> list[RomNeed]:
+    """The ROMs the games need, with the ones found in rom_dir saved to the host.yaml in the run's
+    user folder."""
     if not games:
         return []
     with tempfile.TemporaryDirectory(prefix="cap-roms-") as tmp:
@@ -45,6 +46,7 @@ def check_roms(stage: Path, games: set[str], rom_dir: Path) -> list[RomNeed]:
         proc = subprocess.run(
             [str(venv_python(stage)), str(Path(rom_helper.__file__)), str(games_file), str(rom_dir)],
             cwd=stage,
+            env=archipelago_env(user_dir),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

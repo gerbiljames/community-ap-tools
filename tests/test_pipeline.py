@@ -51,21 +51,19 @@ def test_extract_apworlds_from_custom_worlds(tmp_path):
     assert [p.name for p in extracted] == ["clique.apworld", "hades.apworld"]
 
 
-def test_install_apworlds_replaces_last_rooms(tmp_path):
-    stage_dir = tmp_path / "stage"
-    stage_dir.mkdir()
+def test_apworlds_go_in_the_runs_own_user_folder(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     for name in ("a.apworld", "b.apworld", "c.apworld"):
         (src / name).write_text(name)
-    (stage_dir / "custom_worlds").mkdir()
-    (stage_dir / "custom_worlds" / "users_own.apworld").write_text("kept")
+    user_dir = tmp_path / "run" / "archipelago"
 
-    pipeline.install_apworlds(stage_dir, [src / "a.apworld", src / "b.apworld"])
-    pipeline.install_apworlds(stage_dir, [src / "c.apworld"])
+    pipeline.install_apworlds(user_dir, [src / "a.apworld", src / "b.apworld"])
+    pipeline.install_apworlds(user_dir, [src / "c.apworld"])
 
-    names = sorted(p.name for p in (stage_dir / "custom_worlds").glob("*.apworld"))
-    assert names == ["c.apworld", "users_own.apworld"]
+    assert sorted(p.name for p in (user_dir / "worlds").iterdir()) == ["c.apworld"]
+    # The room's own copy rather than another one
+    assert (user_dir / "worlds" / "c.apworld").stat().st_ino == (src / "c.apworld").stat().st_ino
 
 
 def test_stage_version(tmp_path):
@@ -112,12 +110,6 @@ def test_env_is_current_follows_requirements(tmp_path):
     assert not stage.env_is_current(tmp_path)
 
 
-def test_update_checkout_refuses_non_empty_non_git_dir(tmp_path):
-    (tmp_path / "file").write_text("x")
-    with pytest.raises(stage.StageError, match="isn't empty"):
-        stage.update_checkout(tmp_path, "https://example.invalid/repo.git", "main")
-
-
 def test_credentials_file_is_private(tmp_path, monkeypatch):
     monkeypatch.setenv("CAP_CONFIG_DIR", str(tmp_path))
     creds = Credentials()
@@ -135,7 +127,7 @@ def test_config_round_trip(tmp_path, monkeypatch):
     config = Config.load()
     assert config.lobby_url is None
     assert config.branch == "community-ap"
-    assert config.stage_dir == str(tmp_path / "data" / "archipelago")
+    assert config.stages_dir == str(tmp_path / "data" / "stages")
 
     config.lobby_url = "https://lobby.example.com"
     config.save()
@@ -179,21 +171,51 @@ def test_list_branches_of_missing_repo_fails(tmp_path):
         stage.list_branches(str(tmp_path / "nothing-here"))
 
 
-def test_switching_the_stage_between_branches(repo_with_branches, tmp_path):
-    stage_dir = tmp_path / "stage"
-    assert stage.current_branch(stage_dir) is None
-
-    stage.update_checkout(stage_dir, str(repo_with_branches), "community-ap")
-    assert stage.current_branch(stage_dir) == "community-ap"
+def test_each_branch_has_its_own_checkout(repo_with_branches, tmp_path):
+    stages = tmp_path / "stages"
+    with stage.Checkout(stages, str(repo_with_branches), "community-ap") as community:
+        first = community.update()
+    assert first.path == stage.checkout_dir(stages, str(repo_with_branches), "community-ap")
+    assert stage.current_branch(first.path) == "community-ap"
 
     _git("checkout", "-q", "feature/thing", cwd=repo_with_branches)
     (repo_with_branches / "Utils.py").write_text('__version__ = "0.7.0"\n')
     _git("commit", "-q", "-am", "newer", cwd=repo_with_branches)
 
-    info = stage.update_checkout(stage_dir, str(repo_with_branches), "feature/thing")
+    with stage.Checkout(stages, str(repo_with_branches), "feature/thing") as feature:
+        info = feature.update()
     assert info.subject == "newer"
-    assert stage.current_branch(stage_dir) == "feature/thing"
-    assert pipeline.stage_version(stage_dir) == "0.7.0"
+    assert info.path != first.path and info.path.parent == first.path.parent
+    assert stage.current_branch(info.path) == "feature/thing"
+    assert pipeline.stage_version(info.path) == "0.7.0"
+    # The other branch's checkout is as it was, and the history was fetched once, beside them
+    assert pipeline.stage_version(first.path) == "0.6.8"
+    assert stage.current_repo(info.path) == str(repo_with_branches)
+    assert sorted(p.name for p in first.path.parent.iterdir() if p.is_dir()) == [
+        ".repo.git", first.path.name, info.path.name]
+
+
+def test_a_checkout_left_half_made_is_made_again(repo_with_branches, tmp_path):
+    stages = tmp_path / "stages"
+    leftover = stage.checkout_dir(stages, str(repo_with_branches), "main")
+    leftover.mkdir(parents=True)
+    (leftover / "stray").write_text("x")
+    with stage.Checkout(stages, str(repo_with_branches), "main") as checkout:
+        info = checkout.update()
+    assert info.subject == "first"
+    assert not (leftover / "stray").exists()
+
+
+@pytest.mark.parametrize("branch", ["main", "feature/thing", "feature__thing", "Zeta", "x" * 100])
+def test_checkout_folders_are_safe_and_apart(branch, tmp_path):
+    folder = stage.checkout_dir(tmp_path, "https://github.com/someone/Archipelago.git", branch)
+    assert folder.parent.name == "someone__Archipelago"
+    assert "/" not in folder.name and not folder.name.startswith(".") and len(folder.name) < 80
+    if branch in ("main", "Zeta"):
+        assert folder.name == branch
+    others = {"feature/thing", "feature__thing"} - {branch}
+    assert all(stage.checkout_dir(tmp_path, "https://github.com/someone/Archipelago.git", o) != folder
+               for o in others)
 
 
 def _apworld(path, folder, manifest):
@@ -261,7 +283,7 @@ def test_select_apworlds_keeps_the_rooms_games_and_unknowns(tmp_path):
 
 def test_prepare_generation_installs_everything_when_a_game_is_missed(tmp_path, monkeypatch):
     stage = tmp_path / "stage"
-    (stage / "custom_worlds").mkdir(parents=True)
+    stage.mkdir(parents=True)
     players = tmp_path / "Players"
     players.mkdir()
     (players / "a.yaml").write_text("name: A\ngame: Hidden Game\n")
@@ -269,20 +291,20 @@ def test_prepare_generation_installs_everything_when_a_game_is_missed(tmp_path, 
     hidden = _apworld(tmp_path / "hidden.apworld", "hidden", {"game": "Wrong Name"})
     files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[hidden], yaml_count=1)
 
-    def fake_list_games(stage_path):
-        installed = {p.name for p in (stage_path / "custom_worlds").iterdir()}
+    def fake_list_games(stage_path, user_dir=None):
+        installed = {p.name for p in (user_dir / "worlds").iterdir()}
         return pipeline.StageWorlds({"Hidden Game": []} if "hidden.apworld" in installed else {})
 
     monkeypatch.setattr(pipeline, "list_games", fake_list_games)
     monkeypatch.setattr(pipeline, "prepare_meta", lambda meta, games, players_dir: None)
     import community_ap_tools.generate.parallel as parallel
-    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path, user_dir=None: None)
 
     prepared = pipeline.prepare_generation(stage, files, None, None)
 
     assert prepared.apworlds.installed_all
     assert prepared.missing_games == set()
-    assert (stage / "custom_worlds" / "hidden.apworld").exists()
+    assert (files.user_dir / "worlds" / "hidden.apworld").exists()
 
 
 def test_broken_apworlds_are_left_out(tmp_path):
@@ -296,28 +318,6 @@ def test_broken_apworlds_are_left_out(tmp_path):
     assert prepared.apworlds.broken == [broken]
     [warning] = pipeline.preparation_warnings(prepared)
     assert "broken.apworld" in warning
-
-
-def test_an_interrupted_install_is_still_cleaned_up_next_time(tmp_path, monkeypatch):
-    stage = tmp_path / "stage"
-    stage.mkdir()
-    worlds = [_apworld(tmp_path / f"w{i}.apworld", f"w{i}", {"game": f"G{i}"}) for i in range(3)]
-    real_copy = pipeline.shutil.copy2
-    copied = []
-
-    def copy_then_fail(src, dst):
-        if len(copied) == 2:
-            raise KeyboardInterrupt
-        copied.append(src)
-        return real_copy(src, dst)
-
-    monkeypatch.setattr(pipeline.shutil, "copy2", copy_then_fail)
-    with pytest.raises(KeyboardInterrupt):
-        pipeline.install_apworlds(stage, worlds)
-    monkeypatch.setattr(pipeline.shutil, "copy2", real_copy)
-
-    pipeline.install_apworlds(stage, [])
-    assert sorted(p.name for p in (stage / "custom_worlds").iterdir()) == [".cap-installed.json"]
 
 
 def test_extract_renames_names_that_differ_only_in_case_and_skips_drive_names(tmp_path):
@@ -381,7 +381,7 @@ def test_one_lobby_has_one_login_however_its_url_is_written(tmp_path):
 
 def test_the_meta_file_keeps_only_the_rooms_games(tmp_path, monkeypatch):
     stage = tmp_path / "stage"
-    (stage / "custom_worlds").mkdir(parents=True)
+    stage.mkdir(parents=True)
     players = tmp_path / "Players"
     players.mkdir()
     (players / "a.yaml").write_text("name: A\ngame: Hades\n")
@@ -389,10 +389,10 @@ def test_the_meta_file_keeps_only_the_rooms_games(tmp_path, monkeypatch):
     meta.write_text("meta_description: test\nHades:\n  fatesanity: false\nJigsaw:\n  percentage_fillers_itempool: 0\n")
     files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[], yaml_count=1)
     # Jigsaw is installed in the stage, but nobody in the room plays it
-    monkeypatch.setattr(pipeline, "list_games", lambda stage_path: pipeline.StageWorlds(
+    monkeypatch.setattr(pipeline, "list_games", lambda stage_path, user_dir=None: pipeline.StageWorlds(
         {"Hades": ["fatesanity"], "Jigsaw": ["percentage_fillers_itempool"]}))
     import community_ap_tools.generate.parallel as parallel
-    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path, user_dir=None: None)
 
     pipeline.prepare_generation(stage, files, meta, None)
 
@@ -417,7 +417,7 @@ def _missed_room(tmp_path, monkeypatch, needs_other=False):
     """A room whose one game is in an apworld that names another game, among others it doesn't
     need. With `needs_other`, that apworld only loads alongside another one."""
     stage = tmp_path / "stage"
-    (stage / "custom_worlds").mkdir(parents=True)
+    stage.mkdir(parents=True)
     players = tmp_path / "Players"
     players.mkdir()
     (players / "a.yaml").write_text("name: A\ngame: Hidden Game\n")
@@ -426,8 +426,8 @@ def _missed_room(tmp_path, monkeypatch, needs_other=False):
     files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[hidden, *others], yaml_count=1)
     loads = []
 
-    def fake_list_games(stage_path):
-        installed = {p.name for p in (stage_path / "custom_worlds").glob("*.apworld")}
+    def fake_list_games(stage_path, user_dir=None):
+        installed = {p.name for p in (user_dir / "worlds").glob("*.apworld")}
         loads.append(sorted(installed))
         options, sources = {}, {}
         if "hidden.apworld" in installed and (not needs_other or "w0.apworld" in installed):
@@ -441,7 +441,7 @@ def _missed_room(tmp_path, monkeypatch, needs_other=False):
     monkeypatch.setattr(pipeline, "list_games", fake_list_games)
     monkeypatch.setattr(pipeline, "prepare_meta", lambda meta, games, players_dir: None)
     import community_ap_tools.generate.parallel as parallel
-    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path, user_dir=None: None)
     return stage, files, loads
 
 
@@ -453,7 +453,7 @@ def test_a_missed_apworld_is_found_and_only_it_is_kept(tmp_path, monkeypatch):
     assert prepared.missing_games == set()
     assert not prepared.apworlds.installed_all
     assert [a.name for a in prepared.apworlds.found_by_loading] == ["hidden.apworld"]
-    assert sorted(p.name for p in (stage / "custom_worlds").glob("*.apworld")) == ["hidden.apworld"]
+    assert sorted(p.name for p in (files.user_dir / "worlds").glob("*.apworld")) == ["hidden.apworld"]
     assert len(loads[1]) == 4  # every apworld loaded once, to find it
     described = pipeline.describe_apworlds(prepared.apworlds)
     assert "found by loading every apworld: hidden" in described
@@ -467,7 +467,7 @@ def test_every_apworld_is_kept_if_the_found_one_needs_another(tmp_path, monkeypa
 
     assert prepared.missing_games == set()
     assert prepared.apworlds.installed_all
-    assert len(list((stage / "custom_worlds").glob("*.apworld"))) == 4
+    assert len(list((files.user_dir / "worlds").glob("*.apworld"))) == 4
 
 
 def test_list_games_reports_options_ranges_and_apworlds(tmp_path):

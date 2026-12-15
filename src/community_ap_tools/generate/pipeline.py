@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -21,12 +23,9 @@ from ..lobby.client import LobbyClient, ProgressCallback
 from . import list_games as list_games_module
 from .meta import FilteredMeta, filter_meta, load_meta, write_meta
 from .limits import FittedLimits, fit_limits, load_limits, write_fitted
-from .stage import StageError, venv_python
+from .stage import StageError, archipelago_env, venv_python
 
 # apworlds the tool put in the stage's custom_worlds, so that the next room starts clean
-_INSTALLED_LIST = ".cap-installed.json"
-
-
 class GenerationError(Exception):
     """No generation of the room succeeded."""
 
@@ -38,9 +37,39 @@ class RoomFiles:
     apworlds: list[Path]
     yaml_count: int
 
+    @property
+    def user_dir(self) -> Path:
+        """Archipelago's user folder for generating these files: see stage.archipelago_env"""
+        return self.run_dir / "archipelago"
+
 
 def run_dir_for(runs_dir: Path, room_id: str) -> Path:
     return runs_dir / room_id
+
+
+def new_work_folder(parent: Path) -> Path:
+    """A new folder for one run's files and generations, named for when it started. Made in one step,
+    so two caps starting together never share one."""
+    parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for n in range(1, 1000):
+        folder = parent / (stamp if n == 1 else f"{stamp}-{n}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+    raise OSError(f"Couldn't make a new folder in {parent}")
+
+
+def tidy_work_folder(folder: Path) -> None:
+    """After a run: the downloaded zips and the room's apworlds go, as the ones the generations used
+    are kept in archipelago/worlds. A run that never started a generation leaves nothing."""
+    if not any(folder.glob("gen-*")):
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+    for name in ("downloads", "apworlds"):
+        shutil.rmtree(folder / name, ignore_errors=True)
 
 
 def _safe_name(member: str) -> str | None:
@@ -82,11 +111,11 @@ def _extract_flat(zip_path: Path, dest: Path, suffix: str, prefix: str = "") -> 
 def fetch_room(
     client: LobbyClient,
     room_id: str,
-    runs_dir: Path,
+    run_dir: Path,
     yamls_progress: ProgressCallback | None = None,
     apworlds_progress: ProgressCallback | None = None,
 ) -> RoomFiles:
-    run_dir = run_dir_for(runs_dir, room_id)
+    """Downloads the room's YAMLs and apworlds into `run_dir`, and unpacks them there."""
     downloads = run_dir / "downloads"
 
     yamls_zip = client.download_yamls(room_id, downloads / "yamls.zip", yamls_progress)
@@ -119,7 +148,11 @@ def _check_zip(path: Path, what: str) -> None:
 
 def local_run_dir(runs_dir: Path, yamls_zip: Path, apworlds_zip: Path | None) -> Path:
     """The run folder for zips given instead of a room: named after the YAMLs zip, plus a hash of
-    both, so the same zips use the same folder."""
+    both, so the same zips use the same folder. Raises LocalFilesError if they can't be used."""
+    yamls_zip, apworlds_zip = yamls_zip.expanduser(), apworlds_zip.expanduser() if apworlds_zip else None
+    _check_zip(yamls_zip, "YAMLs")
+    if apworlds_zip:
+        _check_zip(apworlds_zip, "apworlds")
     digest = hashlib.sha256()
     for path in (yamls_zip, apworlds_zip):
         digest.update(path.read_bytes() if path else b"")
@@ -128,14 +161,14 @@ def local_run_dir(runs_dir: Path, yamls_zip: Path, apworlds_zip: Path | None) ->
     return runs_dir / f"local-{stem}-{digest.hexdigest()[:8]}"
 
 
-def unpack_local(yamls_zip: Path, apworlds_zip: Path | None, runs_dir: Path) -> RoomFiles:
-    """Unpacks zips downloaded from a lobby room's page, as fetch_room unpacks the ones it downloads.
-    The apworlds zip is the lobby's, with the apworlds in custom_worlds/, or any zip of apworlds."""
+def unpack_local(yamls_zip: Path, apworlds_zip: Path | None, run_dir: Path) -> RoomFiles:
+    """Unpacks zips downloaded from a lobby room's page into `run_dir`, as fetch_room unpacks the
+    ones it downloads. The apworlds zip is the lobby's, with the apworlds in custom_worlds/, or any
+    zip of apworlds."""
     yamls_zip, apworlds_zip = yamls_zip.expanduser(), apworlds_zip.expanduser() if apworlds_zip else None
     _check_zip(yamls_zip, "YAMLs")
     if apworlds_zip:
         _check_zip(apworlds_zip, "apworlds")
-    run_dir = local_run_dir(runs_dir, yamls_zip, apworlds_zip)
     players = _extract_flat(yamls_zip, run_dir / "Players", ".yaml")
     apworlds: list[Path] = []
     if apworlds_zip:
@@ -170,26 +203,18 @@ def yaml_game_counts(players_dir: Path) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower())))
 
 
-def install_apworlds(stage: Path, apworlds: list[Path]) -> None:
-    """Puts the room's apworlds in the stage's custom_worlds, replacing the last room's."""
-    custom = stage / "custom_worlds"
-    custom.mkdir(exist_ok=True)
-    installed_list = custom / _INSTALLED_LIST
-    try:
-        previous = json.loads(installed_list.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        previous = []
-    # Recorded before anything changes, so that an install cut short (Ctrl-C, a full disk) still
-    # gets cleaned up next time rather than leaving apworlds behind that nothing removes
-    new = [a.name for a in apworlds]
-    installed_list.write_text(json.dumps(sorted(set(previous) | set(new))) + "\n")
-    for name in previous:
-        if _safe_name(name) == name:
-            (custom / name).unlink(missing_ok=True)
-
+def install_apworlds(user_dir: Path, apworlds: list[Path]) -> None:
+    """Makes the apworlds the ones in the run's Archipelago user folder, which its generations load."""
+    worlds = user_dir / "worlds"
+    if worlds.exists():
+        shutil.rmtree(worlds)
+    worlds.mkdir(parents=True)
     for apworld in apworlds:
-        shutil.copy2(apworld, custom / apworld.name)
-    installed_list.write_text(json.dumps(new) + "\n")
+        try:
+            # The room's own copy, unless it's on another drive
+            os.link(apworld, worlds / apworld.name)
+        except OSError:
+            shutil.copy2(apworld, worlds / apworld.name)
 
 
 def stage_version(stage: Path) -> str | None:
@@ -211,12 +236,13 @@ class StageWorlds:
     """Each game's apworld file name, or None for a world that isn't from an apworld"""
 
 
-def list_games(stage: Path) -> StageWorlds:
-    """Games the stage knows with the custom_worlds it has now, and each game's options."""
+def list_games(stage: Path, user_dir: Path | None = None) -> StageWorlds:
+    """Games the stage knows, with the apworlds in the user folder's worlds/, and each game's options."""
     script = Path(list_games_module.__file__)
     proc = subprocess.run(
         [str(venv_python(stage)), str(script)],
         cwd=stage,
+        env=archipelago_env(user_dir),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -370,13 +396,13 @@ class Preparation:
     """Games in the room's YAMLs that no world handles, even with every apworld installed"""
 
 
-def _find_missed_apworlds(stage: Path, selection: ApworldSelection, wanted: set[str]) -> StageWorlds:
+def _find_missed_apworlds(stage: Path, user_dir: Path, selection: ApworldSelection, wanted: set[str]) -> StageWorlds:
     """A room game's apworld wasn't recognised. Loads every apworld to find it, then installs just
     the ones that hold room games: each generation loads every installed apworld, so leaving all
     of them in makes every generation far slower."""
     selection.installed_all = True
-    install_apworlds(stage, selection.installed)
-    everything = list_games(stage)
+    install_apworlds(user_dir, selection.installed)
+    everything = list_games(stage, user_dir)
 
     by_name = {a.name: a for a in selection.skipped}
     found = sorted({by_name[source] for game, source in everything.sources.items()
@@ -385,28 +411,29 @@ def _find_missed_apworlds(stage: Path, selection: ApworldSelection, wanted: set[
         return everything  # Still missing, or the sources weren't reported: keep everything
     selection.installed_all = False
     selection.found_by_loading = found
-    install_apworlds(stage, selection.installed)
-    narrowed = list_games(stage)
+    install_apworlds(user_dir, selection.installed)
+    narrowed = list_games(stage, user_dir)
     if (wanted & set(everything.options)) - set(narrowed.options):
         # One of them needs another apworld to load, so keep them all
         selection.found_by_loading = []
         selection.installed_all = True
-        install_apworlds(stage, selection.installed)
+        install_apworlds(user_dir, selection.installed)
         return everything
     return narrowed
 
 
 def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None) -> Preparation:
-    """Gets the stage ready to generate the room: its apworlds, the meta file, the option limits
-    and host.yaml."""
+    """Gets the run's folder ready to generate the room with the stage: the apworlds and host.yaml
+    in its Archipelago user folder, the meta file and the option limits."""
     from .parallel import ensure_host_yaml
 
+    user_dir = files.user_dir
     wanted = room_games(files.players_dir)
     selection = select_apworlds(files.apworlds, wanted)
-    install_apworlds(stage, selection.installed)
-    worlds = list_games(stage)
+    install_apworlds(user_dir, selection.installed)
+    worlds = list_games(stage, user_dir)
     if wanted - set(worlds.options) and selection.skipped:
-        worlds = _find_missed_apworlds(stage, selection, wanted)
+        worlds = _find_missed_apworlds(stage, user_dir, selection, wanted)
     # Only the room's games: a section for any other game makes Generate.py warn, for every YAML,
     # that the YAML doesn't have that game
     room_worlds = {game: options for game, options in worlds.options.items() if game in wanted}
@@ -418,7 +445,7 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
     fitted_path.unlink(missing_ok=True)
     if fitted.ranges:
         write_fitted(fitted, fitted_path)
-    ensure_host_yaml(stage)
+    ensure_host_yaml(stage, user_dir)
     return Preparation(meta=filtered, apworlds=selection, limits=fitted,
                        limits_path=fitted_path if fitted.ranges else None,
                        games=wanted, missing_games=wanted - set(worlds.options))

@@ -32,7 +32,8 @@ class Config:
     lobby_url: str | None = None
     repo_url: str = DEFAULT_REPO_URL
     branch: str = DEFAULT_BRANCH
-    stage_dir: str = field(default_factory=lambda: str(data_dir() / "archipelago"))
+    # Each branch's checkout of Archipelago is in here, in a folder for its repository
+    stages_dir: str = field(default_factory=lambda: str(data_dir() / "stages"))
     runs_dir: str = field(default_factory=lambda: str(data_dir() / "runs"))
     rom_dir: str = field(default_factory=lambda: str(data_dir() / "roms"))
     # Where the community's meta.yaml and limits.yaml are downloaded from
@@ -63,7 +64,17 @@ class Config:
     def save(self) -> None:
         path = self.path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        # Written beside it, then moved into place: another cap reading it at the same moment sees
+        # the old file or the new one, never half of one
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(asdict(self), indent=2) + "\n")
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
 
 @dataclass

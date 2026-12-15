@@ -112,15 +112,15 @@ def test_download_limits(tmp_path):
 
 def _prepare(tmp_path, monkeypatch, limits_text):
     stage = tmp_path / "stage"
-    (stage / "custom_worlds").mkdir(parents=True, exist_ok=True)
+    stage.mkdir(parents=True, exist_ok=True)
     players = tmp_path / "Players"
     players.mkdir(exist_ok=True)
     (players / "a.yaml").write_text("name: A\ngame: Jigsaw\n")
     files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[], yaml_count=1)
-    monkeypatch.setattr(pipeline, "list_games", lambda stage_path: pipeline.StageWorlds(JIGSAW_OPTIONS, JIGSAW_RANGES))
+    monkeypatch.setattr(pipeline, "list_games", lambda stage_path, user_dir=None: pipeline.StageWorlds(JIGSAW_OPTIONS, JIGSAW_RANGES))
     monkeypatch.setattr(pipeline, "prepare_meta", lambda meta, games, players_dir: None)
     import community_ap_tools.generate.parallel as parallel
-    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path, user_dir=None: None)
     limits = tmp_path / "limits.yaml"
     limits.write_text(limits_text)
     return pipeline.prepare_generation(stage, files, None, limits)

@@ -27,6 +27,20 @@ from typing import Any, Callable
 
 # Where `cap` wrote the limits for this room, if any
 LIMITS_ENV = "CAP_OPTION_LIMITS"
+USER_DIR_ENV = "CAP_USER_DIR"
+
+
+def use_user_dir() -> None:
+    """Points Archipelago's user folder at the run's own, when cap gives one: custom worlds come from
+    its worlds/, host.yaml and the logs are there. Archipelago keeps the folder in
+    Utils.user_path.cached_path; it must be set before `worlds` is imported, which reads it."""
+    folder = os.environ.get(USER_DIR_ENV)
+    if not folder:
+        return
+    os.makedirs(os.path.join(folder, "worlds"), exist_ok=True)
+    import Utils  # type: ignore[import-not-found]
+
+    Utils.user_path.cached_path = folder
 # Each value a limit changed is printed on a line of its own after this, as JSON, for `cap` to list
 APPLIED_MARKER = "CAP_LIMIT_APPLIED:"
 
@@ -188,6 +202,7 @@ class _PrepareWhenWorldsLoad:
 def main() -> None:
     # Python puts this script's folder first on the path; Archipelago's modules come from the stage
     sys.path[0] = os.getcwd()
+    use_user_dir()
     import settings  # type: ignore[import-not-found]
 
     settings.no_gui = True

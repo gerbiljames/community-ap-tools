@@ -1,7 +1,9 @@
-"""Keeping a checkout of Archipelago, with a Python env, ready to generate with.
+"""Keeping checkouts of Archipelago, each with a Python env, ready to generate with: one for each
+branch, so caps on different branches never touch each other's.
 
-The stage belongs to the tool: every update resets it to the branch on the remote, so anything
-edited in it by hand is lost.
+The checkouts belong to the tool: every update resets one to its branch on the remote, so anything
+edited in it by hand is lost. Nothing a run changes goes in a checkout: each run has its own
+Archipelago user folder (see archipelago_env), so caps can share one.
 """
 
 from __future__ import annotations
@@ -34,68 +36,66 @@ class StageError(Exception):
 
 
 class StageBusy(StageError):
-    """Another `cap` is using the stage."""
+    """Another `cap` is using the checkout, on a system where only one can use it at a time."""
 
 
-def _lock_paths(stage: Path) -> tuple[Path, Path]:
-    # Beside the stage rather than in it, so that it exists before the first clone
-    return stage.with_name(stage.name + ".lock"), stage.with_name(stage.name + ".lock.json")
+SHARED_LOCKS = sys.platform != "win32"
+"""Whether caps can share a checkout. Windows' msvcrt locks have no shared mode, so there one cap at
+a time uses each checkout."""
 
 
-def _try_lock(fd: int) -> bool:
+def _lock(fd: int, exclusive: bool, wait: bool) -> bool:
+    """Locks `fd`, or changes its lock to `exclusive` or shared. False if another process holds it
+    and `wait` is False."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError:
+                if not wait:
+                    return False
+                time.sleep(0.5)
+    import fcntl
+
     try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if wait else fcntl.LOCK_NB))
         return True
-    except OSError:
+    except BlockingIOError:
         return False
 
 
-def _busy_message(info_path: Path) -> str:
-    try:
-        info = json.loads(info_path.read_text(encoding="utf-8"))
-        since = time.strftime("%H:%M", time.localtime(float(info["since"])))
-        holder = f"{info['doing']} (process {info['pid']}, since {since})"
-    except (OSError, ValueError, KeyError, TypeError):
-        holder = "something"
-    return (f"Another cap is using Archipelago's stage: {holder}. Changing the stage now would "
-            "break it, so wait for it to finish, or stop it, then run again.")
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _open_lock(path: Path) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
 
 
 @contextlib.contextmanager
-def stage_lock(stage: Path, doing: str) -> Iterator[None]:
-    """Holds the stage for this `cap` while it changes it or generates with it: one run swapping
-    the apworlds or the checkout breaks another run's generations, which read their apworlds
-    until the end. Raises StageBusy at once if another `cap` holds it.
-
-    The operating system lets go of the lock when the process ends, however it ends, so a crashed
-    run never leaves the stage locked."""
-    lock_path, info_path = _lock_paths(stage)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+def _held(path: Path, on_wait: Callable[[], None] | None = None) -> Iterator[None]:
+    """Holds the lock at `path` to this process, waiting for it if another has it."""
+    fd = _open_lock(path)
     try:
-        if not _try_lock(fd):
-            raise StageBusy(_busy_message(info_path))
-        info_path.write_text(json.dumps({"pid": os.getpid(), "doing": doing, "since": time.time()}) + "\n",
-                             encoding="utf-8")
+        if not _lock(fd, exclusive=True, wait=False):
+            if on_wait:
+                on_wait()
+            _lock(fd, exclusive=True, wait=True)
         yield
     finally:
         os.close(fd)  # Also lets go of the lock
-
-
-def stage_busy(stage: Path) -> str | None:
-    """Why the stage can't be used now, or None if it's free. Only a check: it isn't held after."""
-    try:
-        with stage_lock(stage, "checking"):
-            return None
-    except StageBusy as e:
-        return str(e)
 
 
 @dataclass
@@ -122,10 +122,26 @@ class StageInfo:
     branch: str
     commit: str
     subject: str
+    behind: int = 0
+    """Commits the branch has that the checkout doesn't: another cap was generating with it, so it
+    wasn't updated"""
 
     @property
     def python(self) -> Path:
         return venv_python(self.path)
+
+
+def archipelago_env(user_dir: Path | None) -> dict[str, str]:
+    """The environment for running Archipelago with `user_dir` as its user folder: where it reads
+    custom worlds (from worlds/) and host.yaml, and writes its logs. Each run has its own, so one
+    run's apworlds and ROM paths never reach another's generations."""
+    from .run_generate import USER_DIR_ENV
+
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    env.pop(USER_DIR_ENV, None)
+    if user_dir is not None:
+        env[USER_DIR_ENV] = str(user_dir)
+    return env
 
 
 def venv_python(stage: Path) -> Path:
@@ -193,28 +209,160 @@ def git(*args: str, cwd: Path, on_line: LineCallback | None = None) -> str:
     return "\n".join(run(["git", *args], cwd=cwd, on_line=on_line)).strip()
 
 
-def update_checkout(
-    stage: Path, repo_url: str, branch: str, progress: ProgressCallback | None = None
-) -> StageInfo:
-    """Clones the branch into `stage`, or resets an existing clone to the branch's newest commit."""
-    on_line = _git_progress(progress)
-    if not (stage / ".git").exists():
-        if stage.exists() and any(stage.iterdir()):
-            raise StageError(f"{stage} isn't empty and isn't a git checkout, so it can't be used as the stage.")
-        stage.parent.mkdir(parents=True, exist_ok=True)
-        run(
-            ["git", "clone", "--progress", "--branch", branch, "--single-branch", repo_url, str(stage)],
-            on_line=on_line,
-        )
-    else:
-        git("remote", "set-url", "origin", repo_url, cwd=stage)
-        git("fetch", "--progress", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=stage, on_line=on_line)
-        git("checkout", "--force", "-B", branch, f"origin/{branch}", cwd=stage)
-        git("reset", "--hard", f"origin/{branch}", cwd=stage)
+def _slug(text: str) -> str:
+    """`text` as a folder name: a repository's owner__name, or a branch name."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", text.replace("/", "__")).strip("._-")[:60] or "_"
+    # Kept apart from names that only look the same once made safe
+    if safe != text.replace("/", "__") or "__" in text:
+        safe += "-" + hashlib.sha256(text.encode()).hexdigest()[:8]
+    return safe
 
-    commit = git("rev-parse", "HEAD", cwd=stage)
-    subject = git("log", "-1", "--format=%s", cwd=stage)
-    return StageInfo(path=stage, branch=branch, commit=commit, subject=subject)
+
+def repo_folder(stages_dir: Path, repo_url: str) -> Path:
+    """Where a repository's checkouts are, each branch in its own folder. Git names can't start
+    with a dot or end in .lock, so .repo.git and the .lock files never clash with a branch's."""
+    return stages_dir / _slug(repo_name(repo_url))
+
+
+def checkout_dir(stages_dir: Path, repo_url: str, branch: str) -> Path:
+    """The branch's checkout, where it generates."""
+    return repo_folder(stages_dir, repo_url) / _slug(branch)
+
+
+class Checkout:
+    """This cap's use of one branch's checkout of Archipelago.
+
+    Any number of caps generate with a checkout at once: each holds its lock shared from picking it
+    until its generations end. Moving it to a new commit, or installing its dependencies, needs the
+    lock to itself, so while another cap is generating with it, it stays at the commit that cap's
+    generations are using. The operating system lets go of the lock when the process ends, however
+    it ends, so a crashed cap never leaves a checkout held.
+
+    Each repository's history is fetched once, into .repo.git beside its checkouts, which are git
+    worktrees of it.
+    """
+
+    def __init__(self, stages_dir: Path, repo_url: str, branch: str) -> None:
+        self.repo_url = repo_url
+        self.branch = branch
+        self.path = checkout_dir(stages_dir, repo_url, branch)
+        folder = self.path.parent
+        self._git_dir = folder / ".repo.git"
+        self._repo_lock = folder / ".repo.lock"
+        self._lock_path = self.path.with_name(self.path.name + ".lock")
+        self._fd: int | None = None
+        self._exclusive = False
+
+    def __enter__(self) -> Checkout:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)  # Also lets go of the lock
+            self._fd = None
+
+    @property
+    def target(self) -> str:
+        return f"refs/remotes/origin/{self.branch}"
+
+    def exists(self) -> bool:
+        return (self.path / ".git").exists()
+
+    def update(self, progress: ProgressCallback | None = None) -> StageInfo:
+        """Fetches the branch, then moves the checkout to its newest commit, cloning it the first
+        time. While another cap is generating with the checkout, it's left at its commit instead:
+        the returned info says how many commits behind it is."""
+        def waiting(what: str) -> Callable[[], None]:
+            return lambda: progress(f"Waiting for another cap {what}", None) if progress else None
+
+        with _held(self._repo_lock, waiting("to finish fetching")):
+            self._fetch(_git_progress(progress))
+        if self._fd is None:
+            self._fd = _open_lock(self._lock_path)
+        for _ in range(3):
+            if _lock(self._fd, exclusive=True, wait=False):
+                self._exclusive = True
+                with _held(self._repo_lock, waiting("to finish fetching")):
+                    self._check_out()
+                return self.info()
+            if not SHARED_LOCKS:
+                raise StageBusy(self._busy())
+            if not _lock(self._fd, exclusive=False, wait=False):
+                waiting("to finish updating it")()
+                _lock(self._fd, exclusive=False, wait=True)
+            if self.exists() and env_is_current(self.path):
+                return self.info(behind=self._behind())
+            # The cap that had it didn't finish setting it up: try to do it here
+            _unlock(self._fd)
+        raise StageError(f"{describe_branch(self.branch, self.repo_url)} isn't set up, and another cap is using "
+                         "it as it is: wait for that one to finish, then run again.")
+
+    def use_as_is(self) -> StageInfo:
+        """Holds the checkout as it is, without updating it."""
+        if self._fd is None:
+            self._fd = _open_lock(self._lock_path)
+        if not _lock(self._fd, exclusive=not SHARED_LOCKS, wait=False):
+            if not SHARED_LOCKS:
+                raise StageBusy(self._busy())
+            _lock(self._fd, exclusive=False, wait=True)
+        if not self.exists() or not venv_python(self.path).exists():
+            raise StageError(f"There's no checkout of {describe_branch(self.branch, self.repo_url)} yet: "
+                             "run without --no-stage once.")
+        return self.info()
+
+    def ensure_env(self, on_line: LineCallback | None = None) -> bool:
+        """Installs the checkout's dependencies if they changed, then shares it with other caps.
+        Returns whether it installed anything."""
+        if not self._exclusive:
+            return False  # Another cap is using it: it was ready, or update() would have set it up
+        installed = ensure_env(self.path, on_line=on_line)
+        if SHARED_LOCKS and self._fd is not None:
+            _lock(self._fd, exclusive=False, wait=True)
+            self._exclusive = False
+        return installed
+
+    def info(self, behind: int = 0) -> StageInfo:
+        return StageInfo(path=self.path, branch=self.branch, commit=git("rev-parse", "HEAD", cwd=self.path),
+                         subject=git("log", "-1", "--format=%s", cwd=self.path), behind=behind)
+
+    def _busy(self) -> str:
+        return (f"Another cap is using {describe_branch(self.branch, self.repo_url)}. On Windows only one cap "
+                "at a time can use a branch: wait for it to finish, or generate with another branch.")
+
+    def _fetch(self, on_line: LineCallback | None) -> None:
+        git_dir = self._git_dir
+        if not (git_dir / "HEAD").exists():
+            git_dir.mkdir(parents=True, exist_ok=True)
+            git("init", "--bare", "--quiet", ".", cwd=git_dir)
+            git("remote", "add", "origin", self.repo_url, cwd=git_dir)
+        else:
+            git("remote", "set-url", "origin", self.repo_url, cwd=git_dir)
+        try:
+            git("fetch", "--progress", "origin", f"+refs/heads/{self.branch}:{self.target}", cwd=git_dir,
+                on_line=on_line)
+        except StageError as e:
+            if "couldn't find remote ref" in str(e):
+                raise StageError(f"{repo_name(self.repo_url)} has no branch called {self.branch}.") from e
+            raise
+
+    def _check_out(self) -> None:
+        if self.exists():
+            git("reset", "--hard", "--quiet", self.target, cwd=self.path)
+            return
+        if self.path.exists():
+            # A checkout whose setting up was cut short: it's the tool's own, so start it again
+            shutil.rmtree(self.path)
+        git("worktree", "prune", cwd=self._git_dir)
+        git("worktree", "add", "--force", "-B", self.branch, str(self.path), self.target, cwd=self._git_dir)
+
+    def _behind(self) -> int:
+        try:
+            return int(git("rev-list", "--count", f"HEAD..{self.target}", cwd=self.path))
+        except (StageError, ValueError):
+            return 0
 
 
 _GITHUB_REPO = re.compile(r"^(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"

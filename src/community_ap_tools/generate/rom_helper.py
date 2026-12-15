@@ -26,6 +26,10 @@ _PROBE = os.path.join(os.sep, "cap-rom-probe", "does-not-exist")
 def main() -> None:
     games_file, rom_dir = sys.argv[1], sys.argv[2]
     sys.path.insert(0, os.getcwd())
+    # This script's folder is still on the path, after the stage's
+    from run_generate import use_user_dir  # type: ignore[import-not-found]
+
+    use_user_dir()
     logging.disable(logging.WARNING)
 
     import settings

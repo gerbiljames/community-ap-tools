@@ -37,20 +37,132 @@ def test_default_branch(tmp_path):
     assert default_branch(_repo(tmp_path / "ap", "main", "main AP")) == "main"
 
 
-def test_the_stage_moves_between_repositories(tmp_path):
-    from community_ap_tools.generate.stage import current_branch, current_repo, same_repo, update_checkout
+def test_each_repository_has_its_own_checkouts(tmp_path):
+    from community_ap_tools.generate.stage import Checkout, current_repo, same_repo
     community = _repo(tmp_path / "community", "community-ap", "community")
     main = _repo(tmp_path / "main", "main", "main AP")
-    stage = tmp_path / "stage"
+    stages = tmp_path / "stages"
 
-    update_checkout(stage, community, "community-ap")
-    assert (stage / "which.txt").read_text() == "community"
-    info = update_checkout(stage, main, "main")
-    assert (stage / "which.txt").read_text() == "main AP"
-    assert current_branch(stage) == "main" and same_repo(current_repo(stage) or "", main)
-    assert info.subject == "main AP"
-    update_checkout(stage, community, "community-ap")
-    assert (stage / "which.txt").read_text() == "community"
+    with Checkout(stages, community, "community-ap") as checkout:
+        first = checkout.update()
+    with Checkout(stages, main, "main") as checkout:
+        info = checkout.update()
+    assert info.subject == "main AP" and same_repo(current_repo(info.path) or "", main)
+    assert (info.path / "which.txt").read_text() == "main AP"
+    assert (first.path / "which.txt").read_text() == "community"
+    assert info.path.parent != first.path.parent
+
+
+def _make_ready(path):
+    """Stands in for installing the checkout's dependencies."""
+    import json
+    import sys
+    from community_ap_tools.generate import stage
+    stage.venv_python(path).parent.mkdir(parents=True)
+    stage.venv_python(path).symlink_to(sys.executable)
+    (path / stage._ENV_STAMP).write_text(json.dumps({"requirements": stage._requirements_hash(path)}))
+
+
+def _commit(repo, text):
+    import subprocess
+    from pathlib import Path
+    (Path(repo) / "which.txt").write_text(text)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "commit", "-q", "-am", text], check=True)
+
+
+class _Holder:
+    """Another cap, generating with a checkout until it's stopped."""
+
+    def __init__(self, stages, repo, branch):
+        import subprocess
+        import sys
+        self.proc = subprocess.Popen([sys.executable, "-c", (
+            "import time\n"
+            "from pathlib import Path\n"
+            "from community_ap_tools.generate.stage import Checkout\n"
+            f"with Checkout(Path({str(stages)!r}), {repo!r}, {branch!r}) as checkout:\n"
+            "    checkout.use_as_is()\n"
+            "    print('held', flush=True)\n"
+            "    time.sleep(60)\n"
+        )], stdout=subprocess.PIPE, text=True)
+        assert self.proc.stdout.readline().strip() == "held"
+
+    def stop(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
+@pytest.fixture
+def ready_checkout(tmp_path):
+    """A checkout of community-ap, set up, with the branch then moving on a commit."""
+    from community_ap_tools.generate.stage import Checkout
+    repo = _repo(tmp_path / "community", "community-ap", "first")
+    stages = tmp_path / "stages"
+    with Checkout(stages, repo, "community-ap") as checkout:
+        _make_ready(checkout.update().path)
+    _commit(repo, "second")
+    return stages, repo
+
+
+def test_caps_share_a_checkout_and_dont_update_it_under_each_other(ready_checkout):
+    from community_ap_tools.generate.stage import Checkout
+    stages, repo = ready_checkout
+    holder = _Holder(stages, repo, "community-ap")
+    try:
+        with Checkout(stages, repo, "community-ap") as checkout:
+            info = checkout.update()
+            # Generates alongside the other, with the commit the other's generations are using
+            assert info.subject == "first" and info.behind == 1
+            assert (info.path / "which.txt").read_text() == "first"
+            assert checkout.ensure_env() is False
+            with Checkout(stages, repo, "community-ap") as third:
+                assert third.update().behind == 1
+    finally:
+        holder.stop()
+    # Free again, even though its holder was killed: the next one updates it
+    with Checkout(stages, repo, "community-ap") as checkout:
+        info = checkout.update()
+    assert info.subject == "second" and info.behind == 0
+    assert (info.path / "which.txt").read_text() == "second"
+
+
+def test_on_windows_a_held_checkout_is_refused(ready_checkout, monkeypatch):
+    from community_ap_tools.generate import stage
+    stages, repo = ready_checkout
+    monkeypatch.setattr(stage, "SHARED_LOCKS", False)
+    holder = _Holder(stages, repo, "community-ap")
+    try:
+        with stage.Checkout(stages, repo, "community-ap") as checkout:
+            with pytest.raises(stage.StageBusy, match="Another cap is using community-ap"):
+                checkout.update()
+    finally:
+        holder.stop()
+
+
+def test_a_checkout_that_was_never_set_up_cant_be_used_as_it_is(tmp_path):
+    from community_ap_tools.generate.stage import Checkout, StageError
+    repo = _repo(tmp_path / "community", "community-ap", "first")
+    with Checkout(tmp_path / "stages", repo, "community-ap") as checkout:
+        with pytest.raises(StageError, match="no checkout of community-ap .* yet"):
+            checkout.use_as_is()
+
+
+def test_cap_gen_stage_leaves_a_checkout_another_cap_is_generating_with(ready_checkout, monkeypatch):
+    from click.testing import CliRunner
+    from community_ap_tools.config import Config
+    from community_ap_tools.generate import commands
+    stages, repo = ready_checkout
+    monkeypatch.setattr(commands.Config, "load", classmethod(
+        lambda cls: Config(stages_dir=str(stages), repo_url=repo, branch="community-ap")))
+    holder = _Holder(stages, repo, "community-ap")
+    try:
+        result = CliRunner().invoke(commands.stage_cmd, [])
+    finally:
+        holder.stop()
+    assert result.exit_code == 0, result.output
+    assert "wasn't updated, as another cap is generating with it" in " ".join(result.output.split())
+    assert "1 commit behind" in result.output
 
 
 def test_the_branch_for_a_run(monkeypatch):
@@ -74,64 +186,3 @@ def test_the_wizard_defaults_to_the_saved_branch(monkeypatch):
     config = Config(branch="my-branch")
     assert wizard._default_branch(config, config.repo_url) == "my-branch"
     assert wizard._default_branch(config, "https://github.com/ArchipelagoMW/Archipelago.git") == "main"
-
-
-def test_no_stage_cant_go_with_another_repository():
-    from click.testing import CliRunner
-    from community_ap_tools.generate.commands import run_cmd
-    result = CliRunner().invoke(run_cmd, ["some-room", "--no-stage", "--repo", "https://example.com/ap.git"])
-    assert result.exit_code == 2
-    assert "can't go with --repo" in result.output
-
-
-def test_a_second_cap_cant_use_the_stage_while_one_holds_it(tmp_path):
-    from community_ap_tools.generate.stage import StageBusy, stage_busy, stage_lock
-    stage = tmp_path / "archipelago"
-
-    assert stage_busy(stage) is None
-    with stage_lock(stage, "generating room abc"):
-        message = stage_busy(stage)
-        assert message is not None and "generating room abc" in message and "process" in message
-        with pytest.raises(StageBusy, match="generating room abc"):
-            with stage_lock(stage, "updating Archipelago"):
-                pass
-    # Let go of once the holder is done
-    assert stage_busy(stage) is None
-    with stage_lock(stage, "updating Archipelago"):
-        pass
-
-
-def test_the_stage_is_let_go_of_when_its_holder_dies(tmp_path):
-    import subprocess
-    import sys
-    from community_ap_tools.generate.stage import stage_busy
-    stage = tmp_path / "archipelago"
-    holder = subprocess.Popen([sys.executable, "-c", (
-        "import sys, time\n"
-        "from pathlib import Path\n"
-        "from community_ap_tools.generate.stage import stage_lock\n"
-        f"with stage_lock(Path({str(stage)!r}), 'generating room abc'):\n"
-        "    print('held', flush=True)\n"
-        "    time.sleep(60)\n"
-    )], stdout=subprocess.PIPE, text=True)
-    try:
-        assert holder.stdout.readline().strip() == "held"
-        assert "generating room abc" in (stage_busy(stage) or "")
-    finally:
-        holder.kill()
-        holder.wait()
-    assert stage_busy(stage) is None
-
-
-def test_cap_gen_stage_refuses_while_the_stage_is_held(tmp_path, monkeypatch):
-    from click.testing import CliRunner
-    from community_ap_tools.config import Config
-    from community_ap_tools.generate import commands
-    from community_ap_tools.generate.stage import stage_lock
-    stage = tmp_path / "archipelago"
-    monkeypatch.setattr(commands.Config, "load", classmethod(lambda cls: Config(stage_dir=str(stage))))
-    monkeypatch.setattr(commands, "_do_stage", lambda *a, **k: pytest.fail("changed the stage"))
-    with stage_lock(stage, "generating room abc"):
-        result = CliRunner().invoke(commands.stage_cmd, [])
-    assert result.exit_code == 1
-    assert "Another cap is using Archipelago's stage: generating room abc" in result.output

@@ -109,7 +109,7 @@ def lobby_room_view(info: dict[str, Any]) -> RoomView:
 
 @dataclass
 class LocalRoom:
-    """Zips downloaded from a lobby room's page, already unpacked."""
+    """Zips downloaded from a lobby room's page, already unpacked into this run's folder."""
 
     files: pipeline.RoomFiles
     view: RoomView
@@ -136,9 +136,19 @@ def _pick_zips(config: Config) -> LocalRoom:
         )).strip()
         apworlds_zip = Path(apworlds_answer).expanduser() if apworlds_answer else None
         try:
-            with ui.console.status("Unpacking…"):
-                files = pipeline.unpack_local(yamls_zip, apworlds_zip, Path(config.runs_dir))
+            run_dir = pipeline.local_run_dir(Path(config.runs_dir), yamls_zip, apworlds_zip)
         except pipeline.LocalFilesError as e:
+            ui.fail(escape(str(e)))
+            continue
+        # This run's own folder: run_wizard tidies it away if the run stops before generating
+        work = pipeline.new_work_folder(run_dir / "generations")
+        try:
+            with ui.console.status("Unpacking…"):
+                files = pipeline.unpack_local(yamls_zip, apworlds_zip, work)
+        except BaseException as e:
+            pipeline.tidy_work_folder(work)
+            if not isinstance(e, pipeline.LocalFilesError):
+                raise
             ui.fail(escape(str(e)))
             continue
         view = RoomView(name=yamls_zip.name, games=pipeline.yaml_game_counts(files.players_dir),
@@ -269,10 +279,8 @@ def _summary(load_room: Callable[[], RoomView], config: Config, community: Commu
     details.add_row("[dim]YAMLs[/]", f"{room.yaml_count} in {ui.plural(len(games), 'game')}")
     if room.ap_version:
         details.add_row("[dim]Room's AP version[/]", escape(room.ap_version))
-    # The stage's version only says something about this branch if the stage is already on it
-    stage_dir = Path(config.stage_dir)
-    on_branch = stage.current_branch(stage_dir) == branch and stage.same_repo(stage.current_repo(stage_dir) or "", repo_url)
-    staged = pipeline.stage_version(stage_dir) if on_branch else None
+    # The version of the branch as it was last updated, if it has been
+    staged = pipeline.stage_version(stage.checkout_dir(Path(config.stages_dir), repo_url, branch))
     if staged:
         details.add_row("[dim]Branch's AP version[/]", escape(staged))
     details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]from {escape(repo_name(repo_url))}[/]")
@@ -386,12 +394,16 @@ def ask_parallel(default: int = 1) -> int:
     return count
 
 
-def _stage(config: Config, repo_url: str, branch: str, room: RoomView) -> stage.StageInfo:
+def behind_warning(info: stage.StageInfo, described: str) -> str:
+    return (f"{described} wasn't updated, as another cap is generating with it: it's at {info.commit[:9]}, "
+            f"{ui.plural(info.behind, 'commit')} behind the branch.")
+
+
+def _stage(config: Config, repo_url: str, branch: str, room: RoomView, held: contextlib.ExitStack) -> stage.StageInfo:
+    """Updates the branch's checkout, which is held until `held` closes."""
     ui.step(5, STEPS, "Archipelago")
-    stage_dir = Path(config.stage_dir)
-    switching = (stage.current_branch(stage_dir) not in (None, branch)
-                 or not stage.same_repo(stage.current_repo(stage_dir) or repo_url, repo_url))
-    action = "Cloning" if not (stage_dir / ".git").exists() else "Switching to" if switching else "Updating"
+    checkout = held.enter_context(stage.Checkout(Path(config.stages_dir), repo_url, branch))
+    action = "Updating" if checkout.exists() else "Cloning"
     described = escape(describe_branch(branch, repo_url))
     with ui.git_progress() as progress:
         task = progress.add_task(f"{action} {described}…", total=100)
@@ -399,24 +411,29 @@ def _stage(config: Config, repo_url: str, branch: str, room: RoomView) -> stage.
         def on_progress(what: str, percent: float | None) -> None:
             if percent is not None:
                 progress.update(task, description=f"{action} {described}: {escape(what)}", completed=percent)
+            elif what.startswith("Waiting for another cap"):
+                progress.update(task, description=f"{action} {described}: {escape(what)}…")
 
-        info = stage.update_checkout(stage_dir, repo_url, branch, on_progress)
-    version = pipeline.stage_version(stage_dir)
+        info = checkout.update(on_progress)
+    version = pipeline.stage_version(info.path)
     ui.ok(f"{described} at [bold]{info.commit[:9]}[/] [dim]{escape(info.subject)}[/]"
           + (f" [dim](AP {escape(version)})[/]" if version else ""))
+    if info.behind:
+        ui.warn(behind_warning(info, described))
     if version and room.ap_version and room.ap_version != version:
         ui.warn(f"The room is on AP {escape(room.ap_version)}, but {escape(branch)} is on {escape(version)}.")
 
-    if stage.env_is_current(stage_dir):
+    if stage.env_is_current(info.path):
+        checkout.ensure_env()
         ui.ok("Dependencies up to date, skipping the install")
     else:
         with ui.spinner("Installing Archipelago's dependencies (this takes a few minutes the first time)…") as update:
-            stage.ensure_env(stage_dir, on_line=update)
+            checkout.ensure_env(on_line=update)
         ui.ok("Dependencies installed")
     return info
 
 
-def _download(client: LobbyClient, room_id: str, config: Config) -> pipeline.RoomFiles:
+def _download(client: LobbyClient, room_id: str, run_dir: Path) -> pipeline.RoomFiles:
     ui.step(6, STEPS, "Download")
     with ui.download_progress() as progress:
         yamls_task = progress.add_task("YAMLs", total=None)
@@ -428,15 +445,15 @@ def _download(client: LobbyClient, room_id: str, config: Config) -> pipeline.Roo
                 progress.update(task, completed=done, total=total or done)
             return on_progress
 
-        files = pipeline.fetch_room(client, room_id, Path(config.runs_dir), bar(yamls_task), bar(apworlds_task))
+        files = pipeline.fetch_room(client, room_id, run_dir, bar(yamls_task), bar(apworlds_task))
     ui.ok(f"{ui.plural(files.yaml_count, 'YAML')}, {ui.plural(len(files.apworlds), 'apworld')}")
     return files
 
 
-def _roms(stage_path: Path, games: set[str], rom_dir: Path) -> None:
+def _roms(stage_path: Path, games: set[str], rom_dir: Path, user_dir: Path) -> None:
     """Makes sure the stage has every ROM the room's games need, asking for the ones it can't find."""
     with ui.console.status("Checking which ROMs the room's games need…"):
-        needs = roms.check_roms(stage_path, games, rom_dir)
+        needs = roms.check_roms(stage_path, games, rom_dir, user_dir)
     for need in needs:
         if not need.missing:
             ui.ok(f"ROM for {escape(', '.join(need.games))}: [dim]{escape(need.path or '')}[/]")
@@ -461,7 +478,7 @@ def _roms(stage_path: Path, games: set[str], rom_dir: Path) -> None:
             continue
         copied = not Path(answer).expanduser().resolve().is_relative_to(rom_dir.expanduser().resolve())
         with ui.console.status("Checking the ROM…"):
-            needs = roms.check_roms(stage_path, games, rom_dir)
+            needs = roms.check_roms(stage_path, games, rom_dir, user_dir)
         used_for = [n for n in needs if n.path and Path(n.path).resolve() == added.resolve() and not n.missing]
         if used_for:
             kept = ", and keeping a copy in the ROM folder" if copied else ""
@@ -489,12 +506,13 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
         ui.warn(f"Left out meta options these worlds don't have: {escape(listed)}")
     for limit in prepared.limits.described:
         ui.ok(f"Option limit: {escape(limit)}")
-    _roms(staged.path, prepared.games, rom_dir)
+    _roms(staged.path, prepared.games, rom_dir, files.user_dir)
 
     if not progression_balancing:
         ui.info("Progression balancing is off for these generations")
-    batch = new_batch(staged.path, files.players_dir, files.run_dir / "generations", parallel, seed,
-                      prepared.limits_path, spoiler, progression_balancing)
+    batch = new_batch(staged.path, files.players_dir, files.run_dir, parallel, seed,
+                      prepared.limits_path, spoiler, progression_balancing, user_dir=files.user_dir,
+                      commit=staged.commit)
     ui.info(f"Starting {ui.plural(parallel, 'generation')} [dim]({escape(str(batch.folder))})[/]")
     with view.LiveView() as on_update:
         run_batch(batch, on_update)
@@ -545,16 +563,14 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
     ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a Community AP with any branch "
                                "of Archipelago[/]", border_style="cyan"))
     client: LobbyClient | None = None
-    # Held from updating the stage until the generations end; let go of on any way out
+    # The checkout is held from updating it until the generations end; let go of on any way out
     held = contextlib.ExitStack()
+    work: Path | None = None
     try:
         _preflight()
-        busy = stage.stage_busy(Path(config.stage_dir))
-        if busy:
-            # Said now rather than after every question
-            raise stage.StageBusy(busy)
         picked = _pick_room(config)
         if isinstance(picked, LocalRoom):
+            work = picked.files.run_dir
             ui.step(3, STEPS, "Log in")
             ui.ok("Not needed for zips")
             local = picked
@@ -580,8 +596,7 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
                                 has_limits=resolved.limits is not None)
         if not settings.option_limits:
             resolved = dataclasses.replace(resolved, limits=None)
-        held.enter_context(stage.stage_lock(Path(config.stage_dir), f"generating {room.name}"))
-        staged = _stage(config, repo_url, branch, room)
+        staged = _stage(config, repo_url, branch, room, held)
         if isinstance(picked, LocalRoom):
             ui.step(6, STEPS, "Files")
             files = picked.files
@@ -589,10 +604,11 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
                   "from the zips")
         else:
             assert client is not None
-            files = _download(client, picked.room_id, config)
+            work = pipeline.new_work_folder(pipeline.run_dir_for(Path(config.runs_dir), picked.room_id) / "generations")
+            files = _download(client, picked.room_id, work)
         batch = _generate(staged, files, resolved, settings.seed, parallel, Path(config.rom_dir), settings.spoiler,
                           settings.progression_balancing)
-        held.close()  # Done with the stage: another cap can use it while this one shows the results
+        held.close()  # Done with the checkout: it can be updated while this one shows the results
         _done(batch, room)
         return 0
     except KeyboardInterrupt:
@@ -633,6 +649,8 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         return 1
     finally:
         held.close()
+        if work is not None:
+            pipeline.tidy_work_folder(work)
         if client:
             client.close()
 

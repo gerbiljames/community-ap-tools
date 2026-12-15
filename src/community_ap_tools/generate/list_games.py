@@ -18,6 +18,10 @@ SOURCES_MARKER = "CAP_SOURCES_JSON:"
 
 def main() -> None:
     sys.path.insert(0, os.getcwd())
+    # This script's folder is still on the path, after the stage's
+    from run_generate import use_user_dir  # type: ignore[import-not-found]
+
+    use_user_dir()
     # Loading the worlds logs a lot, and only the JSON is wanted
     logging.disable(logging.WARNING)
 

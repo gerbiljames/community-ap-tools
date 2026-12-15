@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator
 import psutil
 
 from . import run_generate
-from .stage import venv_python
+from .stage import archipelago_env, venv_python
 
 # Archipelago's default plando, and items: YAMLs in lobby rooms can plando items
 PLANDO = "bosses,items,connections,texts"
@@ -95,8 +95,10 @@ class Generation:
 
     def __init__(self, number: int, stage: Path, players_dir: Path, folder: Path, seed: int | None,
                  limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER,
-                 progression_balancing: bool = True):
+                 progression_balancing: bool = True, user_dir: Path | None = None):
         self.number = number
+        self.user_dir = user_dir
+        """Archipelago's user folder for this run (see stage.archipelago_env)"""
         self.spoiler = spoiler
         self.progression_balancing = progression_balancing
         self.limits_path = limits_path
@@ -166,7 +168,7 @@ class Generation:
 
     def start(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        env = archipelago_env(self.user_dir)
         env.pop(run_generate.LIMITS_ENV, None)
         if self.limits_path:
             env[run_generate.LIMITS_ENV] = str(self.limits_path)
@@ -355,6 +357,10 @@ class Batch:
     started_at: str
     system: SystemUsage = field(default_factory=SystemUsage)
     peak_system_memory: int = 0
+    checkout: str | None = None
+    """The Archipelago checkout the generations ran in"""
+    commit: str | None = None
+    """Its commit"""
 
     @property
     def succeeded(self) -> list[Generation]:
@@ -388,6 +394,8 @@ class Batch:
         path = self.folder / "generations.json"
         record = {
             "started_at": self.started_at,
+            "checkout": self.checkout,
+            "commit": self.commit,
             "cpu_count": self.system.cpu_count,
             "memory_total_bytes": self.system.memory_total,
             "peak_system_memory_used_bytes": self.peak_system_memory,
@@ -397,16 +405,12 @@ class Batch:
         return path
 
 
-def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, seed: int | None,
+def new_batch(stage: Path, players_dir: Path, folder: Path, count: int, seed: int | None,
               limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER,
-              progression_balancing: bool = True) -> Batch:
-    """Generations for one run, each in its own folder under a new batch folder."""
+              progression_balancing: bool = True, user_dir: Path | None = None,
+              commit: str | None = None) -> Batch:
+    """Generations for one run, each in its own gen-N folder in the run's folder."""
     started = datetime.now()
-    folder = batches_dir / started.strftime("%Y%m%d-%H%M%S")
-    suffix = 1
-    while folder.exists():
-        suffix += 1
-        folder = batches_dir / f"{started.strftime('%Y%m%d-%H%M%S')}-{suffix}"
     generations = [
         Generation(
             number=i + 1,
@@ -417,11 +421,13 @@ def new_batch(stage: Path, players_dir: Path, batches_dir: Path, count: int, see
             limits_path=limits_path,
             spoiler=spoiler,
             progression_balancing=progression_balancing,
+            user_dir=user_dir,
         )
         for i in range(count)
     ]
-    folder.mkdir(parents=True)
-    return Batch(folder=folder, generations=generations, started_at=started.isoformat(timespec="seconds"))
+    folder.mkdir(parents=True, exist_ok=True)
+    return Batch(folder=folder, generations=generations, started_at=started.isoformat(timespec="seconds"),
+                 checkout=str(stage), commit=commit)
 
 
 def _sample_system(batch: Batch) -> None:
@@ -542,13 +548,19 @@ def stop_all(generations: list[Generation], grace: float = STOP_GRACE,
             generation._finish()
 
 
-def ensure_host_yaml(stage: Path) -> None:
-    """Creates the stage's host.yaml, so that generations starting together don't all write it."""
-    if (stage / "host.yaml").exists():
+def ensure_host_yaml(stage: Path, user_dir: Path | None = None) -> None:
+    """Creates host.yaml in the run's user folder, so that generations starting together don't all
+    write it."""
+    if ((user_dir or stage) / "host.yaml").exists():
         return
+    # Archipelago's modules come first; run_generate, for use_user_dir, after them
+    code = (f"import sys; sys.path.append({str(Path(run_generate.__file__).parent)!r}); "
+            "from run_generate import use_user_dir; use_user_dir(); "
+            "import settings; settings.get_settings()")
     subprocess.run(
-        [str(venv_python(stage)), "-c", "import settings; settings.get_settings()"],
+        [str(venv_python(stage)), "-c", code],
         cwd=stage,
+        env=archipelago_env(user_dir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

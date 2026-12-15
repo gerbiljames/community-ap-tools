@@ -26,15 +26,22 @@ def test_the_lobbys_zips_unpack_as_a_download_would(tmp_path):
     yamls = _yamls(tmp_path)
     apworlds = _zip(tmp_path / "apworlds.zip", {"custom_worlds/jigsaw.apworld": b"x", "README.md": "not one"})
 
-    files = pipeline.unpack_local(yamls, apworlds, tmp_path / "runs")
+    files = pipeline.unpack_local(yamls, apworlds, tmp_path / "run")
 
     assert files.yaml_count == 2
     assert sorted(p.name for p in files.players_dir.iterdir()) == ["Alice.yaml", "Bob.yaml"]
     assert [p.name for p in files.apworlds] == ["jigsaw.apworld"]
-    assert files.run_dir.parent == tmp_path / "runs"
-    assert files.run_dir.name.startswith("local-Room-yamls-")
-    # The same zips use the same folder
-    assert pipeline.unpack_local(yamls, apworlds, tmp_path / "runs").run_dir == files.run_dir
+    assert files.run_dir == tmp_path / "run"
+
+
+def test_the_same_zips_have_the_same_room_folder(tmp_path):
+    yamls = _yamls(tmp_path)
+    apworlds = _zip(tmp_path / "apworlds.zip", {"custom_worlds/jigsaw.apworld": b"x"})
+    folder = pipeline.local_run_dir(tmp_path / "runs", yamls, apworlds)
+    assert folder.parent == tmp_path / "runs"
+    assert folder.name.startswith("local-Room-yamls-")
+    assert pipeline.local_run_dir(tmp_path / "runs", yamls, apworlds) == folder
+    assert pipeline.local_run_dir(tmp_path / "runs", yamls, None) != folder
 
 
 def test_any_zip_of_apworlds_works(tmp_path):
@@ -93,6 +100,10 @@ def test_the_wizard_takes_zips(tmp_path, monkeypatch):
     assert picked.view.games == {"Jigsaw": 2, "Hades or Jigsaw": 1}
     assert picked.view.ap_version is None and picked.view.locked is None
     assert [p.name for p in picked.files.apworlds] == ["jigsaw.apworld"]
+    # Unpacked into this run's own folder, in the zips' room folder; the refused file left none
+    run_dir = picked.files.run_dir
+    assert run_dir.parent == pipeline.local_run_dir(tmp_path / "runs", yamls, apworlds) / "generations"
+    assert [p.name for p in (tmp_path / "runs").iterdir()] == [run_dir.parent.parent.name]
 
 
 def test_a_lobby_rooms_view():

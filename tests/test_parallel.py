@@ -67,7 +67,28 @@ def test_new_batch_gives_each_generation_a_seed_and_folder(tmp_path):
 
     random = new_batch(tmp_path / "stage", tmp_path / "Players", tmp_path / "batches", 2, seed=None)
     assert [g.seed for g in random.generations] == [None, None]
-    assert random.folder != batch.folder
+
+
+def test_runs_started_together_get_their_own_folders(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from community_ap_tools.generate.pipeline import new_work_folder, tidy_work_folder
+    with ThreadPoolExecutor(8) as pool:
+        folders = list(pool.map(lambda _: new_work_folder(tmp_path / "generations"), range(8)))
+    assert len(set(folders)) == 8 and all(f.is_dir() for f in folders)
+
+    # A run that generated keeps its record and the apworlds it used, but not the room's others
+    used, unused = folders[0], folders[1]
+    for folder in (used, unused):
+        for name in ("downloads/apworlds.zip", "apworlds/a.apworld", "Players/a.yaml", "archipelago/worlds/a.apworld"):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text("x")
+    (used / "gen-1").mkdir()
+    tidy_work_folder(used)
+    tidy_work_folder(unused)
+    assert sorted(str(p.relative_to(used)) for p in used.rglob("*") if p.is_file()) == [
+        "Players/a.yaml", "archipelago/worlds/a.apworld"]
+    # One that stopped before generating leaves nothing
+    assert not unused.exists()
 
 
 def test_batch_tracks_results_cpu_and_memory(fake_stage, tmp_path):
@@ -748,3 +769,64 @@ def test_generations_run_optimized_and_report_unreachable_locations(tmp_path, mo
     view.print_summary(batch)
     assert "Generation 1: some locations that players' accessibility settings require can't be reached" \
         in console.export_text()
+
+
+# Archipelago's user folder, as Utils.py and worlds/__init__.py work it out
+USER_PATH_UTILS = """
+import os
+def local_path(*path):
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), *path)
+def user_path(*path):
+    if not hasattr(user_path, "cached_path"):
+        user_path.cached_path = local_path()
+    return os.path.join(user_path.cached_path, *path)
+"""
+USER_PATH_WORLDS = """
+import os
+from Utils import local_path, user_path
+user_folder = user_path("worlds") if user_path() != local_path() else user_path("custom_worlds")
+loaded = sorted(os.listdir(user_folder))
+"""
+USER_PATH_GENERATE = """
+import argparse, os, Utils, worlds
+parser = argparse.ArgumentParser()
+parser.add_argument("--outputpath")
+args, _ = parser.parse_known_args()
+print("user folder", Utils.user_path(), flush=True)
+print("loaded", ",".join(worlds.loaded), flush=True)
+open(os.path.join(args.outputpath, "AP_1.zip"), "w").close()
+"""
+
+
+def test_each_run_has_its_own_archipelago_user_folder(tmp_path):
+    stage = tmp_path / "stage"
+    python = venv_python(stage)
+    python.parent.mkdir(parents=True)
+    os.symlink(sys.executable, python)
+    (stage / "Generate.py").write_text(USER_PATH_GENERATE)
+    (stage / "settings.py").write_text("no_gui = False\n")
+    (stage / "Utils.py").write_text(USER_PATH_UTILS)
+    (stage / "worlds" / "AutoWorld.py").parent.mkdir()
+    (stage / "worlds" / "__init__.py").write_text(USER_PATH_WORLDS)
+    (stage / "worlds" / "AutoWorld.py").write_text("class AutoWorldRegister:\n    world_types = {}\n")
+    (stage / "custom_worlds").mkdir()
+    (stage / "custom_worlds" / "in_the_stage.apworld").write_text("x")
+
+    batches = []
+    for name in ("one", "two"):
+        run = tmp_path / name
+        (run / "Players").mkdir(parents=True)
+        (run / "archipelago" / "worlds").mkdir(parents=True)
+        (run / "archipelago" / "worlds" / f"{name}.apworld").write_text("x")
+        batches.append(new_batch(stage, run / "Players", run, 1, seed=None, user_dir=run / "archipelago",
+                                 commit="abc123"))
+    for batch in batches:
+        run_batch(batch)
+
+    for name, batch in zip(("one", "two"), batches):
+        log = batch.generations[0].log_path.read_text()
+        assert batch.generations[0].status == Status.SUCCEEDED, log
+        assert f"user folder {tmp_path / name / 'archipelago'}\n" in log
+        assert f"loaded {name}.apworld\n" in log  # Its own, not the other run's or the stage's
+        record = json.loads((batch.folder / "generations.json").read_text())
+        assert record["checkout"] == str(stage) and record["commit"] == "abc123"

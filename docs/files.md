@@ -4,10 +4,12 @@
 |---|---|
 | Settings (`config.json`) | `~/.config/community-ap-tools/` |
 | Login tokens, read-only (`credentials.json`, mode 600) | `~/.config/community-ap-tools/` |
-| Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/archipelago/` |
-| Which `cap` is using the checkout | `~/.local/share/community-ap-tools/archipelago.lock` and `archipelago.lock.json` |
-| Each room's YAMLs, apworlds and generations | `~/.local/share/community-ap-tools/runs/<room id>/`, or `runs/local-<YAMLs zip name>-<hash>/` for zips |
+| Each branch's Archipelago checkout and its `.venv` | `~/.local/share/community-ap-tools/stages/<owner>__<repository>/<branch>/` |
+| Each repository's git history, shared by its checkouts | `stages/<owner>__<repository>/.repo.git/` |
+| Which `cap`s are using a checkout | `stages/<owner>__<repository>/<branch>.lock` |
+| Each run's files and generations | `~/.local/share/community-ap-tools/runs/<room id>/generations/<date-time>/`, or `runs/local-<YAMLs zip name>-<hash>/generations/<date-time>/` for zips (see [what's inside](generating.md#several-generations-at-once)) |
+| What `cap gen fetch` downloads | `~/.local/share/community-ap-tools/runs/<room id>/` |
 | ROMs | `~/.local/share/community-ap-tools/roms/` (`rom_dir` in `config.json`) |
 | The last downloaded meta file and option limits | `~/.local/share/community-ap-tools/community/` (downloaded from `community_url` in `config.json`) |
 
-The checkout belongs to the tool. Every update resets it to the branch on the remote, so anything edited in it by hand is lost. Set `CAP_CONFIG_DIR` and `CAP_DATA_DIR` to use other folders.
+The checkouts belong to the tool. Every update resets one to its branch on the remote, so anything edited in it by hand is lost. Nothing a run changes goes in a checkout. `~/.local/share/community-ap-tools/archipelago/` and its `archipelago.lock` files are from older versions, which kept one checkout, and can be deleted. Set `CAP_CONFIG_DIR` and `CAP_DATA_DIR` to use other folders.
