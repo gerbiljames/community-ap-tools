@@ -86,3 +86,11 @@ The Wind Waker:
   reveal_full_sea_chart: true
   skip_rematch_bosses: true
   randomize_enemies: false
+"Metroid: Zero Mission":
+  plasma_beam_hint: false
+Metroid Fusion:
+  EnableHints: false
+Links Awakening DX:
+  in_game_hints: 0
+Links Awakening DX Beta:
+  in_game_hint_count: 0
