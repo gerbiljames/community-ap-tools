@@ -35,6 +35,9 @@ Pokemon FireRed and LeafGreen:
 Pokemon HeartGold and SoulSilver:
   progression_balancing: 50
   trainersanity: 0
+  trainersanity_required: []
+  dexsanity: 0
+  dexsanity_required: []
 Pokemon Black and White:
   progression_balancing: 50
   dexsanity: 0
