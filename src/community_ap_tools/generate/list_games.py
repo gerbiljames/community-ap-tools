@@ -12,6 +12,8 @@ import sys
 
 MARKER = "CAP_GAMES_JSON:"
 RANGES_MARKER = "CAP_RANGES_JSON:"
+# Each game's apworld file name, or null for a world that isn't from an apworld
+SOURCES_MARKER = "CAP_SOURCES_JSON:"
 
 
 def main() -> None:
@@ -30,10 +32,17 @@ def main() -> None:
         name: {
             option_name: [option.range_start, option.range_end]
             for option_name, option in world.options_dataclass.type_hints.items()
-            if isinstance(option, type) and issubclass(option, Range)
+            # Checked through the class's own ancestors: issubclass goes through Option's ABC
+            # machinery, which takes seconds over the thousands of options a big room loads
+            if Range in getattr(option, "__mro__", ())
         }
         for name, world in AutoWorldRegister.world_types.items()
     }
+    sources = {
+        name: os.path.basename(str(world.zip_path)) if getattr(world, "zip_path", None) else None
+        for name, world in AutoWorldRegister.world_types.items()
+    }
+    print(SOURCES_MARKER + json.dumps(sources), flush=True)
     print(RANGES_MARKER + json.dumps(ranges), flush=True)
     print(MARKER + json.dumps(games), flush=True)
 

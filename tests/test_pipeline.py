@@ -3,6 +3,7 @@ import io
 import json
 import os
 import stat
+import sys
 import zipfile
 
 import pytest
@@ -399,3 +400,100 @@ def test_the_meta_file_keeps_only_the_rooms_games(tmp_path, monkeypatch):
     assert yaml.safe_load((players / "meta.yaml").read_text()) == {
         "meta_description": "test", "Hades": {"fatesanity": False},
     }
+
+
+def test_a_manual_world_counts_both_names(tmp_path):
+    # The manual's archipelago.json names the game differently from the one it registers
+    path = _apworld(tmp_path / "manual_umamusume.apworld", "manual_umamusume", {"game": "Pretty Derby"})
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("manual_umamusume/data/game.json",
+                   json.dumps({"game": "UmamusumePrettyDerby", "creator": "Quindo"}))
+    assert pipeline.apworld_games(path) == {"Pretty Derby", "Manual_UmamusumePrettyDerby_Quindo"}
+    selection = pipeline.select_apworlds([path], {"Manual_UmamusumePrettyDerby_Quindo"})
+    assert selection.used == [path]
+
+
+def _missed_room(tmp_path, monkeypatch, needs_other=False):
+    """A room whose one game is in an apworld that names another game, among others it doesn't
+    need. With `needs_other`, that apworld only loads alongside another one."""
+    stage = tmp_path / "stage"
+    (stage / "custom_worlds").mkdir(parents=True)
+    players = tmp_path / "Players"
+    players.mkdir()
+    (players / "a.yaml").write_text("name: A\ngame: Hidden Game\n")
+    hidden = _apworld(tmp_path / "hidden.apworld", "hidden", {"game": "Wrong Name"})
+    others = [_apworld(tmp_path / f"w{i}.apworld", f"w{i}", {"game": f"Game {i}"}) for i in range(3)]
+    files = pipeline.RoomFiles(run_dir=tmp_path, players_dir=players, apworlds=[hidden, *others], yaml_count=1)
+    loads = []
+
+    def fake_list_games(stage_path):
+        installed = {p.name for p in (stage_path / "custom_worlds").glob("*.apworld")}
+        loads.append(sorted(installed))
+        options, sources = {}, {}
+        if "hidden.apworld" in installed and (not needs_other or "w0.apworld" in installed):
+            options["Hidden Game"], sources["Hidden Game"] = [], "hidden.apworld"
+        for i in range(3):
+            if f"w{i}.apworld" in installed:
+                options[f"Game {i}"], sources[f"Game {i}"] = [], f"w{i}.apworld"
+        options["Built In"], sources["Built In"] = [], None
+        return pipeline.StageWorlds(options, {}, sources)
+
+    monkeypatch.setattr(pipeline, "list_games", fake_list_games)
+    monkeypatch.setattr(pipeline, "prepare_meta", lambda meta, games, players_dir: None)
+    import community_ap_tools.generate.parallel as parallel
+    monkeypatch.setattr(parallel, "ensure_host_yaml", lambda stage_path: None)
+    return stage, files, loads
+
+
+def test_a_missed_apworld_is_found_and_only_it_is_kept(tmp_path, monkeypatch):
+    stage, files, loads = _missed_room(tmp_path, monkeypatch)
+
+    prepared = pipeline.prepare_generation(stage, files, None, None)
+
+    assert prepared.missing_games == set()
+    assert not prepared.apworlds.installed_all
+    assert [a.name for a in prepared.apworlds.found_by_loading] == ["hidden.apworld"]
+    assert sorted(p.name for p in (stage / "custom_worlds").glob("*.apworld")) == ["hidden.apworld"]
+    assert len(loads[1]) == 4  # every apworld loaded once, to find it
+    described = pipeline.describe_apworlds(prepared.apworlds)
+    assert "found by loading every apworld: hidden" in described
+    assert "(3 others not needed)" in described
+
+
+def test_every_apworld_is_kept_if_the_found_one_needs_another(tmp_path, monkeypatch):
+    stage, files, loads = _missed_room(tmp_path, monkeypatch, needs_other=True)
+
+    prepared = pipeline.prepare_generation(stage, files, None, None)
+
+    assert prepared.missing_games == set()
+    assert prepared.apworlds.installed_all
+    assert len(list((stage / "custom_worlds").glob("*.apworld"))) == 4
+
+
+def test_list_games_reports_options_ranges_and_apworlds(tmp_path):
+    """Runs the real list_games script against stand-ins for Archipelago's Options and worlds."""
+    stage = tmp_path / "stage"
+    (stage / "worlds").mkdir(parents=True)
+    (stage / "Options.py").write_text(
+        "import abc\n"
+        "class Option(metaclass=abc.ABCMeta): pass\n"
+        "class Range(Option):\n    range_start = 0\n    range_end = 1\n"
+        "class Toggle(Option): pass\n"
+    )
+    (stage / "worlds" / "__init__.py").write_text(
+        "from Options import Range, Toggle\n"
+        "class Pieces(Range):\n    range_start = 4\n    range_end = 2000\n"
+        "class Hints:\n    type_hints = {'number_of_pieces': Pieces, 'rotation': Toggle}\n"
+        "class Jigsaw:\n    options_dataclass = Hints\n    zip_path = '/stage/custom_worlds/jigsaw.apworld'\n"
+        "class BuiltIn:\n    options_dataclass = Hints\n    zip_path = None\n"
+        "class AutoWorldRegister:\n    world_types = {'Jigsaw': Jigsaw, 'Built In': BuiltIn}\n"
+    )
+    venv = stage / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+
+    worlds = pipeline.list_games(stage)
+
+    assert worlds.options == {"Jigsaw": ["number_of_pieces", "rotation"], "Built In": ["number_of_pieces", "rotation"]}
+    assert worlds.ranges["Jigsaw"] == {"number_of_pieces": (4, 2000)}
+    assert worlds.sources == {"Jigsaw": "jigsaw.apworld", "Built In": None}

@@ -207,6 +207,8 @@ class StageWorlds:
     """Each game the stage knows, with its option names"""
     ranges: dict[str, dict[str, tuple[int, int]]] = field(default_factory=dict)
     """Each game's number options, with their lowest and highest values"""
+    sources: dict[str, str | None] = field(default_factory=dict)
+    """Each game's apworld file name, or None for a world that isn't from an apworld"""
 
 
 def list_games(stage: Path) -> StageWorlds:
@@ -220,12 +222,15 @@ def list_games(stage: Path) -> StageWorlds:
         text=True,
     )
     ranges: dict[str, dict[str, tuple[int, int]]] = {}
+    sources: dict[str, str | None] = {}
     for line in proc.stdout.splitlines():
+        if line.startswith(list_games_module.SOURCES_MARKER):
+            sources = json.loads(line[len(list_games_module.SOURCES_MARKER):])
         if line.startswith(list_games_module.RANGES_MARKER):
             raw = json.loads(line[len(list_games_module.RANGES_MARKER):])
             ranges = {game: {o: (r[0], r[1]) for o, r in options.items()} for game, options in raw.items()}
         if line.startswith(list_games_module.MARKER):
-            return StageWorlds(json.loads(line[len(list_games_module.MARKER):]), ranges)
+            return StageWorlds(json.loads(line[len(list_games_module.MARKER):]), ranges, sources)
     output = (proc.stdout + proc.stderr).strip().splitlines()[-20:]
     raise StageError("Couldn't load Archipelago's worlds in the stage:\n" + "\n".join(output))
 
@@ -264,24 +269,28 @@ _GAME_LINE = re.compile(r"""^\s+game(?:\s*:\s*[\w\[\]."]+)?\s*=\s*(["'])(.+?)\1\
 def apworld_games(path: Path) -> set[str] | None:
     """The game names an apworld could be for, or None if it can't be told without loading it.
 
-    The apworld's archipelago.json says it when it has one. Manual worlds build theirs from
-    data/game.json. Otherwise any `game = "..."` line in its code is a candidate."""
+    The apworld's archipelago.json names it when it has one, and manual worlds build theirs from
+    data/game.json. Both count, because they can disagree: a manual world's archipelago.json can
+    name the game differently from the one it registers. Without either, any `game = "..."` line
+    in its code is a candidate."""
     try:
         with zipfile.ZipFile(path) as z:
             files = {PurePosixPath(n).parts[1:]: n for n in z.namelist() if len(PurePosixPath(n).parts) > 1}
+            games = set()
 
             if ("archipelago.json",) in files:
                 game = _json_member(z, files[("archipelago.json",)]).get("game")
                 if isinstance(game, str) and game:
-                    return {game}
+                    games.add(game)
 
             if ("data", "game.json") in files:
                 table = _json_member(z, files[("data", "game.json")])
                 creator = table.get("creator", table.get("player"))
                 if isinstance(table.get("game"), str) and isinstance(creator, str):
-                    return {f"Manual_{table['game']}_{creator}"}
+                    games.add(f"Manual_{table['game']}_{creator}")
 
-            games = set()
+            if games:
+                return games
             for parts, name in files.items():
                 if len(parts) == 1 and parts[0].endswith(".py"):
                     code = z.read(name).decode("utf-8", "replace")
@@ -311,10 +320,15 @@ class ApworldSelection:
     """apworlds that aren't valid zips: never installed, because one stops Archipelago loading any world"""
     installed_all: bool = False
     """True when a room game had no world, so every apworld was installed after all"""
+    found_by_loading: list[Path] = field(default_factory=list)
+    """apworlds that didn't name a room game but turned out to hold one, once every apworld was
+    loaded: installed instead of all of them"""
 
     @property
     def installed(self) -> list[Path]:
-        return self.used + self.unknown + (self.skipped if self.installed_all else [])
+        if self.installed_all:
+            return self.used + self.unknown + self.skipped
+        return self.used + self.unknown + self.found_by_loading
 
 
 def _is_valid_zip(path: Path) -> bool:
@@ -356,6 +370,32 @@ class Preparation:
     """Games in the room's YAMLs that no world handles, even with every apworld installed"""
 
 
+def _find_missed_apworlds(stage: Path, selection: ApworldSelection, wanted: set[str]) -> StageWorlds:
+    """A room game's apworld wasn't recognised. Loads every apworld to find it, then installs just
+    the ones that hold room games: each generation loads every installed apworld, so leaving all
+    of them in makes every generation far slower."""
+    selection.installed_all = True
+    install_apworlds(stage, selection.installed)
+    everything = list_games(stage)
+
+    by_name = {a.name: a for a in selection.skipped}
+    found = sorted({by_name[source] for game, source in everything.sources.items()
+                    if game in wanted and source in by_name})
+    if not found:
+        return everything  # Still missing, or the sources weren't reported: keep everything
+    selection.installed_all = False
+    selection.found_by_loading = found
+    install_apworlds(stage, selection.installed)
+    narrowed = list_games(stage)
+    if (wanted & set(everything.options)) - set(narrowed.options):
+        # One of them needs another apworld to load, so keep them all
+        selection.found_by_loading = []
+        selection.installed_all = True
+        install_apworlds(stage, selection.installed)
+        return everything
+    return narrowed
+
+
 def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None) -> Preparation:
     """Gets the stage ready to generate the room: its apworlds, the meta file, the option limits
     and host.yaml."""
@@ -366,10 +406,7 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
     install_apworlds(stage, selection.installed)
     worlds = list_games(stage)
     if wanted - set(worlds.options) and selection.skipped:
-        # A game's apworld was missed, so fall back to installing everything
-        selection.installed_all = True
-        install_apworlds(stage, selection.installed)
-        worlds = list_games(stage)
+        worlds = _find_missed_apworlds(stage, selection, wanted)
     # Only the room's games: a section for any other game makes Generate.py warn, for every YAML,
     # that the YAML doesn't have that game
     room_worlds = {game: options for game, options in worlds.options.items() if game in wanted}
@@ -393,10 +430,14 @@ def describe_apworlds(selection: ApworldSelection) -> str:
                 "wasn't matched to one (generation will be slower)")
     used = ", ".join(sorted(a.stem for a in selection.used)) or "none"
     text = f"Using {len(selection.used)} apworld(s) for the room's games: {used}"
+    if selection.found_by_loading:
+        found = ", ".join(sorted(a.stem for a in selection.found_by_loading))
+        text += (f"; and {len(selection.found_by_loading)} that name their game differently, "
+                 f"found by loading every apworld: {found}")
     if selection.unknown:
         text += f"; and {len(selection.unknown)} that don't show which game they're for"
     if selection.skipped:
-        text += f" ({len(selection.skipped)} others not needed)"
+        text += f" ({len(selection.skipped) - len(selection.found_by_loading)} others not needed)"
     return text
 
 
