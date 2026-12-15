@@ -34,12 +34,24 @@ def duration(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
-def _status(generation: Generation) -> Text:
+class _Running:
+    """The running status, with a spinner that picks its frame each time it's drawn.
+
+    The table is only rebuilt each time the generations are sampled, but redrawn 8 times a second,
+    so a frame picked when building it would only move with the samples, and jerkily."""
+
+    FRAMES_PER_SECOND = 8  # The live view's redraws a second
+
+    def __rich__(self) -> Text:
+        frame = _SPINNER[int(time.monotonic() * self.FRAMES_PER_SECOND) % len(_SPINNER)]
+        return Text(f"{frame} running", style="cyan")
+
+
+def _status(generation: Generation) -> RenderableType:
     if generation.stopping:
         return Text("■ stopping", style="yellow")
     if generation.status == Status.RUNNING:
-        frame = _SPINNER[int(time.monotonic() * 8) % len(_SPINNER)]
-        return Text(f"{frame} running", style="cyan")
+        return _Running()
     icon, style, label = _STATUS_STYLE[generation.status]
     return Text(f"{icon} {label}", style=style)
 
@@ -166,7 +178,8 @@ class LiveView:
         if ui.console.is_terminal:
             self._keys = KeyReader(self._prompt).__enter__()
             # Rendered on every refresh, so that what's typed shows straight away
-            live = Live(console=ui.console, refresh_per_second=8, transient=True, get_renderable=self._renderable)
+            live = Live(console=ui.console, refresh_per_second=_Running.FRAMES_PER_SECOND, transient=True,
+                        get_renderable=self._renderable)
             live.__enter__()
             self._live = live
         return self.update

@@ -684,3 +684,24 @@ def test_the_live_tables_columns_stay_put_as_values_grow(tmp_path):
     small = header(cpu=9, rss=9_000_000, seed_name=None, seconds=6)
     large = header(cpu=101, rss=1_000_000_000, seed_name="32964188836589562827", seconds=600)
     assert small == large
+
+
+def test_the_spinner_turns_between_samples(tmp_path, monkeypatch):
+    """The table is built once per sample, but the spinner moves each time the same table is drawn."""
+    from rich.console import Console
+    from community_ap_tools.generate import view
+    from community_ap_tools.generate.parallel import Status
+
+    batch = new_batch(tmp_path, tmp_path, tmp_path / "out", 1, seed=None)
+    batch.generations[0].status = Status.RUNNING
+    table = view.live_table(batch)
+    now = [100.0]
+    monkeypatch.setattr(view.time, "monotonic", lambda: now[0])
+
+    frames = []
+    for _ in range(3):
+        console = Console(width=140, record=True, color_system=None)
+        console.print(table)
+        frames.append(console.export_text().splitlines()[1].split("running")[0].split()[-1])
+        now[0] += 1 / view._Running.FRAMES_PER_SECOND
+    assert len(set(frames)) == 3
