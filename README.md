@@ -50,6 +50,8 @@ uv sync
 uv run pytest
 ```
 
+CI runs the tests, and checks `meta.yaml`, `limits.yaml` and the patches [against the games' worlds](docs/meta-and-limits.md#checking-a-change).
+
 To install your checkout as `cap`: `uv tool install --reinstall --from . community-ap-tools`, or run it with `uv run cap`.
 
 New tools go in their own subpackage under `src/community_ap_tools/`, with a command group added in `cli.py`. They can reuse `lobby/` (login, lobby client), `config.py` and `ui.py`.

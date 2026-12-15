@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The second job runs the games' apworlds, which are other people's code
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run --locked pytest
+
+  worlds:
+    name: Meta file, limits and patches
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CAP_DATA_DIR: ${{ github.workspace }}/.cap
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/cache@v6
+        with:
+          path: .cap/apworlds
+          key: apworlds-${{ hashFiles('meta.yaml', 'limits.yaml', 'patches/patches.yaml') }}
+          restore-keys: apworlds-
+      - run: uv run --locked python scripts/check_worlds.py

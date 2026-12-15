@@ -30,3 +30,21 @@ Jigsaw:
 ```
 
 Each option takes a `min`, a `max` or both. Limits only work with number options; to fix the value of a yes/no, choice or list option, use the meta file. While generating, the option's range is narrowed to the limit, so random values roll within it, and a YAML asking for a value outside it gets the nearest allowed value instead of failing. `cap` lists each value it changed after the run, and so do each generation's log and `generations.json`. The lobby still checks YAMLs against the worlds' own ranges, so players can still ask for more.
+
+## Checking a change
+
+CI checks every pull request and every push to `main`. To run the same check yourself, which takes a few minutes the first time:
+
+```sh
+uv run python scripts/check_worlds.py
+```
+
+It loads the newest version of each game from the [Archipelago index](https://github.com/ionium-ap/Archipelago-index), or from the branch of Archipelago `cap` generates with, and fails if:
+
+- a game's name is wrong, or its world doesn't load
+- no version of the game has an option. An option that only older versions have is fine, and is listed
+- Archipelago wouldn't accept a value in the meta file, including the ones a trigger sets
+- a limit isn't for a number option, or leaves no values
+- a [patch](patches.md) doesn't fit a version it lists, or the patched world doesn't load
+
+It doesn't generate anything, so it can't tell whether a room with these settings will.

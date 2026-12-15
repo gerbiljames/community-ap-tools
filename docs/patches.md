@@ -42,7 +42,7 @@ When a new version of the apworld comes out:
 
 Give a changed diff a new file name. GitHub can take about 5 minutes to serve a changed file, and the list and the diffs don't change over together.
 
-Test a patch before pushing it, with a room or zips that have the game:
+CI checks that each patch fits the versions it lists and that the patched world loads, for versions in the [Archipelago index](https://github.com/ionium-ap/Archipelago-index), but not that it generates. Test a patch before pushing it, with a room or zips that have the game:
 
 ```sh
 cap gen run --yamls Y.zip --apworlds A.zip --patches patches
