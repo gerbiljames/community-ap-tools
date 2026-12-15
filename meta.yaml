@@ -66,6 +66,9 @@ Yacht Dice:
 Banjo-Tooie:
   # Prevent woth hinting which is slow in big multiworlds
   hint_clarity: clear
+Skyward Sword:
+  # The other presets except junk check the whole multiworld for each location, which is slow in big multiworlds
+  hint_distribution: location_and_item_hints_only
 Ship of Harkinian:
   triggers:
   - option_category: Ship of Harkinian
