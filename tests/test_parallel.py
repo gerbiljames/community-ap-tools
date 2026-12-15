@@ -662,3 +662,25 @@ def test_filling_trigger_defaults():
     assert fill_trigger_defaults(weights, triggers, worlds) == ["Game: choice"]
     assert weights == {"Game": {"number": 5, "choice": "on"}, "Other": {}}
     assert fill_trigger_defaults(weights, None, worlds) == []
+
+
+def test_the_live_tables_columns_stay_put_as_values_grow(tmp_path):
+    import time as time_module
+    from rich.console import Console
+    from community_ap_tools.generate import view
+    from community_ap_tools.generate.parallel import Status
+
+    def header(cpu, rss, seed_name, seconds):
+        batch = new_batch(tmp_path, tmp_path, tmp_path / "out", 1, seed=None)
+        g = batch.generations[0]
+        g.status = Status.RUNNING
+        g.started, g.ended = time_module.monotonic() - seconds, time_module.monotonic()
+        g.usage.cpu_percent, g.usage.rss, g.usage.peak_rss = cpu, rss, rss
+        g.seed_name = seed_name
+        console = Console(width=140, record=True, color_system=None)
+        console.print(view.live_table(batch))
+        return console.export_text().splitlines()[0]
+
+    small = header(cpu=9, rss=9_000_000, seed_name=None, seconds=6)
+    large = header(cpu=101, rss=1_000_000_000, seed_name="32964188836589562827", seconds=600)
+    assert small == large

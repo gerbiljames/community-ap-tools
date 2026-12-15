@@ -59,7 +59,7 @@ def _system_line(batch: Batch) -> Text:
     line += _meter(system.cpu_percent)
     line += Text(f" {system.cpu_percent:3.0f}%   RAM ")
     line += _meter(system.memory_percent)
-    line += Text(f" {ui.format_size(system.memory_used)} / {ui.format_size(system.memory_total)}   ")
+    line += Text(f" {ui.format_size(system.memory_used):>{_SIZE_WIDTH}} / {ui.format_size(system.memory_total)}   ")
     line += Text(f"{running} running · {finished}/{len(batch.generations)} finished", style="dim")
     return line
 
@@ -70,16 +70,22 @@ def _seed(generation: Generation) -> str:
     return str(generation.seed) if generation.seed is not None else "random"
 
 
+# The widest a size usually gets: "1023.9 MB"
+_SIZE_WIDTH = 9
+
+
 def live_table(batch: Batch) -> Table:
     # CPU is per core, as in top: a generation using two cores fully shows 200%
+    # The number columns have room for their usual widest values from the start, so that the table
+    # doesn't shift as values grow from 9% to 100%, or a seed goes from "random" to its 20 digits
     table = Table(box=None, padding=(0, 1), header_style="bold", expand=True)
     table.add_column("#", justify="right", width=3)
-    table.add_column("Seed", no_wrap=True, max_width=22)
+    table.add_column("Seed", no_wrap=True, min_width=20, max_width=22)
     table.add_column("Status", no_wrap=True, width=12)
-    table.add_column("Time", justify="right", no_wrap=True)
-    table.add_column("CPU", justify="right", no_wrap=True)
-    table.add_column("RAM", justify="right", no_wrap=True)
-    table.add_column("Peak RAM", justify="right", no_wrap=True)
+    table.add_column("Time", justify="right", no_wrap=True, min_width=5)
+    table.add_column("CPU", justify="right", no_wrap=True, min_width=4)
+    table.add_column("RAM", justify="right", no_wrap=True, min_width=_SIZE_WIDTH)
+    table.add_column("Peak RAM", justify="right", no_wrap=True, min_width=_SIZE_WIDTH)
     table.add_column("Last output", no_wrap=True, overflow="ellipsis", ratio=1)
     for g in batch.generations:
         running = g.status == Status.RUNNING
