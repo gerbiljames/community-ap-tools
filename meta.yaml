@@ -93,4 +93,4 @@ Metroid Fusion:
 Links Awakening DX:
   in_game_hints: false
 Links Awakening DX Beta:
-  in_game_hint_count: 0
+  in_game_hint_item_groups: []
