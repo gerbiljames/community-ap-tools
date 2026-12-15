@@ -705,3 +705,46 @@ def test_the_spinner_turns_between_samples(tmp_path, monkeypatch):
         frames.append(console.export_text().splitlines()[1].split("running")[0].split()[-1])
         now[0] += 1 / view._Running.FRAMES_PER_SECOND
     assert len(set(frames)) == 3
+
+
+OPTIMIZED_GENERATE = """
+import argparse, os
+parser = argparse.ArgumentParser()
+parser.add_argument("--outputpath")
+args, _ = parser.parse_known_args()
+print("debug", __debug__, flush=True)
+print("Could not access required locations for accessibility check. Missing: [Chest (Alice)]", flush=True)
+print("Location Accessibility requirements not fulfilled.", flush=True)
+open(os.path.join(args.outputpath, "AP_123.zip"), "w").close()
+"""
+
+
+def test_generations_run_optimized_and_report_unreachable_locations(tmp_path, monkeypatch):
+    from rich.console import Console
+    from community_ap_tools import ui
+    from community_ap_tools.generate import view
+
+    stage = tmp_path / "stage"
+    python = venv_python(stage)
+    python.parent.mkdir(parents=True)
+    os.symlink(sys.executable, python)
+    (stage / "Generate.py").write_text(OPTIMIZED_GENERATE)
+    (stage / "settings.py").write_text("no_gui = False\n")
+    players = tmp_path / "Players"
+    players.mkdir()
+
+    batch = new_batch(stage, players, tmp_path / "batches", 1, seed=None)
+    assert batch.generations[0].command()[1] == "-O"
+    run_batch(batch)
+
+    g = batch.generations[0]
+    assert g.status == Status.SUCCEEDED
+    assert "debug False" in g.log_path.read_text()  # Archipelago's __debug__ checks are off
+    assert g.unreachable_locations
+    assert g.to_dict()["unreachable_locations"] is True
+
+    console = Console(width=200, record=True, color_system=None)
+    monkeypatch.setattr(ui, "console", console)
+    view.print_summary(batch)
+    assert "Generation 1: some locations that players' accessibility settings require can't be reached" \
+        in console.export_text()

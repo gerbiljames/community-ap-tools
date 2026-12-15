@@ -256,6 +256,10 @@ def print_summary(batch: Batch) -> None:
         f"CPU is per core, so 100% is one core fully used.[/]"
     )
     for g in batch.generations:
+        if g.status == Status.SUCCEEDED and g.unreachable_locations:
+            ui.warn(f"Generation {g.number}: some locations that players' accessibility settings require "
+                    "can't be reached, but every game can be beaten. Which ones is in its log: "
+                    "search for \"Could not access required locations\".")
         if g.status == Status.FAILED:
             first, *more = g.failure_reason()
             ui.fail(f"Generation {g.number} failed: {escape(first)}")

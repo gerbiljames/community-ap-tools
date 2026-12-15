@@ -40,6 +40,9 @@ READER_JOIN_TIMEOUT = 2.0
 STOP_GRACE = 5.0
 
 _SEED_FROM_ZIP = re.compile(r"^AP_(\d+)\.zip$")
+# What Archipelago logs under -O when locations the players' accessibility settings require can't
+# all be reached, but every game can still be beaten: the seed is written anyway
+UNREACHABLE_WARNING = "Location Accessibility requirements not fulfilled."
 
 
 class Status(str, Enum):
@@ -108,6 +111,8 @@ class Generation:
         self.returncode: int | None = None
         self.output_zip: Path | None = None
         self.seed_name: str | None = None
+        self.unreachable_locations = False
+        """Whether Archipelago wrote the seed with some required locations out of reach"""
         self.started: float | None = None
         self.ended: float | None = None
         self.usage = Usage()
@@ -142,6 +147,10 @@ class Generation:
     def command(self) -> list[str]:
         cmd = [
             str(venv_python(self.stage)),
+            # As release builds of Archipelago run: in rooms this size, a few locations being out of
+            # reach is fine, and without -O that fails the whole generation. Archipelago still fails
+            # it if a game can't be beaten
+            "-O",
             str(Path(run_generate.__file__)),
             "--player_files_path", str(self.players_dir),
             "--meta_file_path", str(self.players_dir / "meta.yaml"),
@@ -188,6 +197,8 @@ class Generation:
                 log.write(line)
                 log.flush()
                 line = line.rstrip()
+                if UNREACHABLE_WARNING in line:
+                    self.unreachable_locations = True
                 if line:
                     self.tail.append(line)
 
@@ -315,6 +326,7 @@ class Generation:
             "returncode": self.returncode,
             "seconds": round(self.elapsed, 1),
             "output_zip": str(self.output_zip) if self.output_zip else None,
+            "unreachable_locations": self.unreachable_locations,
             "log": str(self.log_path),
             "failure": self.failure_reason() if self.status == Status.FAILED else None,
             "option_limits_applied": self.limited,
