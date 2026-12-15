@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import zipfile
 from pathlib import Path
@@ -168,7 +169,8 @@ def stage_cmd(repo: str | None, branch: str | None) -> None:
         config.branch = branch or config.branch
         config.save()
     try:
-        _do_stage(config)
+        with stage.stage_lock(Path(config.stage_dir), "updating Archipelago"):
+            _do_stage(config)
     except stage.StageError as e:
         raise _fail(e) from e
 
@@ -249,7 +251,11 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
     config = Config.load()
     ref = _room(room, config) if room else None
     batch = None
+    # Held from updating the stage until the generations end; let go of on any way out
+    held = contextlib.ExitStack()
     try:
+        doing = f"generating room {ref.room_id}" if ref else f"generating {yamls_zip.name if yamls_zip else '?'}"
+        held.enter_context(stage.stage_lock(Path(config.stage_dir), doing))
         resolved = asked.resolve(config)
         for warning in resolved.warnings:
             ui.warn(escape(warning))
@@ -302,6 +308,8 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
         raise click.ClickException(f"A file from the lobby isn't a valid zip: {e}. Run it again to download it again.") from e
     except OSError as e:
         raise click.ClickException(f"Couldn't read or write a file: {e}") from e
+    finally:
+        held.close()
 
     view.print_summary(batch)
     for change in batch.limits_applied():

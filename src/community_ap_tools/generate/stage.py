@@ -6,6 +6,7 @@ edited in it by hand is lost.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
@@ -29,6 +31,71 @@ ProgressCallback = Callable[[str, float | None], None]
 
 class StageError(Exception):
     pass
+
+
+class StageBusy(StageError):
+    """Another `cap` is using the stage."""
+
+
+def _lock_paths(stage: Path) -> tuple[Path, Path]:
+    # Beside the stage rather than in it, so that it exists before the first clone
+    return stage.with_name(stage.name + ".lock"), stage.with_name(stage.name + ".lock.json")
+
+
+def _try_lock(fd: int) -> bool:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _busy_message(info_path: Path) -> str:
+    try:
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        since = time.strftime("%H:%M", time.localtime(float(info["since"])))
+        holder = f"{info['doing']} (process {info['pid']}, since {since})"
+    except (OSError, ValueError, KeyError, TypeError):
+        holder = "something"
+    return (f"Another cap is using Archipelago's stage: {holder}. Changing the stage now would "
+            "break it, so wait for it to finish, or stop it, then run again.")
+
+
+@contextlib.contextmanager
+def stage_lock(stage: Path, doing: str) -> Iterator[None]:
+    """Holds the stage for this `cap` while it changes it or generates with it: one run swapping
+    the apworlds or the checkout breaks another run's generations, which read their apworlds
+    until the end. Raises StageBusy at once if another `cap` holds it.
+
+    The operating system lets go of the lock when the process ends, however it ends, so a crashed
+    run never leaves the stage locked."""
+    lock_path, info_path = _lock_paths(stage)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        if not _try_lock(fd):
+            raise StageBusy(_busy_message(info_path))
+        info_path.write_text(json.dumps({"pid": os.getpid(), "doing": doing, "since": time.time()}) + "\n",
+                             encoding="utf-8")
+        yield
+    finally:
+        os.close(fd)  # Also lets go of the lock
+
+
+def stage_busy(stage: Path) -> str | None:
+    """Why the stage can't be used now, or None if it's free. Only a check: it isn't held after."""
+    try:
+        with stage_lock(stage, "checking"):
+            return None
+    except StageBusy as e:
+        return str(e)
 
 
 @dataclass

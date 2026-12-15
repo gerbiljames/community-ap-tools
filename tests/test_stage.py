@@ -82,3 +82,56 @@ def test_no_stage_cant_go_with_another_repository():
     result = CliRunner().invoke(run_cmd, ["some-room", "--no-stage", "--repo", "https://example.com/ap.git"])
     assert result.exit_code == 2
     assert "can't go with --repo" in result.output
+
+
+def test_a_second_cap_cant_use_the_stage_while_one_holds_it(tmp_path):
+    from community_ap_tools.generate.stage import StageBusy, stage_busy, stage_lock
+    stage = tmp_path / "archipelago"
+
+    assert stage_busy(stage) is None
+    with stage_lock(stage, "generating room abc"):
+        message = stage_busy(stage)
+        assert message is not None and "generating room abc" in message and "process" in message
+        with pytest.raises(StageBusy, match="generating room abc"):
+            with stage_lock(stage, "updating Archipelago"):
+                pass
+    # Let go of once the holder is done
+    assert stage_busy(stage) is None
+    with stage_lock(stage, "updating Archipelago"):
+        pass
+
+
+def test_the_stage_is_let_go_of_when_its_holder_dies(tmp_path):
+    import subprocess
+    import sys
+    from community_ap_tools.generate.stage import stage_busy
+    stage = tmp_path / "archipelago"
+    holder = subprocess.Popen([sys.executable, "-c", (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from community_ap_tools.generate.stage import stage_lock\n"
+        f"with stage_lock(Path({str(stage)!r}), 'generating room abc'):\n"
+        "    print('held', flush=True)\n"
+        "    time.sleep(60)\n"
+    )], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert "generating room abc" in (stage_busy(stage) or "")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert stage_busy(stage) is None
+
+
+def test_cap_gen_stage_refuses_while_the_stage_is_held(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from community_ap_tools.config import Config
+    from community_ap_tools.generate import commands
+    from community_ap_tools.generate.stage import stage_lock
+    stage = tmp_path / "archipelago"
+    monkeypatch.setattr(commands.Config, "load", classmethod(lambda cls: Config(stage_dir=str(stage))))
+    monkeypatch.setattr(commands, "_do_stage", lambda *a, **k: pytest.fail("changed the stage"))
+    with stage_lock(stage, "generating room abc"):
+        result = CliRunner().invoke(commands.stage_cmd, [])
+    assert result.exit_code == 1
+    assert "Another cap is using Archipelago's stage: generating room abc" in result.output

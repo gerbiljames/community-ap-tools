@@ -90,6 +90,7 @@ The lobby comes from the room's URL. A bare room ID uses the last lobby used.
 
 - **Another repository for one run:** `--repo URL` on `cap gen` or `cap gen run` uses it this time without saving it. The wizard then asks which of its branches to use, defaulting to its default branch. `cap gen run --repo URL` uses that default branch unless you add `--branch NAME`.
 - **One checkout:** the tool keeps a single checkout, so moving to another repository or branch switches it, and reinstalls dependencies if they're different. The next run on the saved ones switches it back.
+- **One run at a time:** while one `cap` updates the checkout or generates with it, another refuses to start, saying what the first is doing. Changing the checkout or the installed apworlds under a running generation would break it. If a run ends however it ends, the checkout is free again straight away.
 
 ## How generation works
 

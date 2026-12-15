@@ -6,6 +6,7 @@ generates the room the usual way.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import subprocess
 import sys
@@ -544,8 +545,14 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
     ui.console.print(Panel.fit("[bold]Community AP generator[/]\n[dim]Generates a Community AP with any branch "
                                "of Archipelago[/]", border_style="cyan"))
     client: LobbyClient | None = None
+    # Held from updating the stage until the generations end; let go of on any way out
+    held = contextlib.ExitStack()
     try:
         _preflight()
+        busy = stage.stage_busy(Path(config.stage_dir))
+        if busy:
+            # Said now rather than after every question
+            raise stage.StageBusy(busy)
         picked = _pick_room(config)
         if isinstance(picked, LocalRoom):
             ui.step(3, STEPS, "Log in")
@@ -573,6 +580,7 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
                                 has_limits=resolved.limits is not None)
         if not settings.option_limits:
             resolved = dataclasses.replace(resolved, limits=None)
+        held.enter_context(stage.stage_lock(Path(config.stage_dir), f"generating {room.name}"))
         staged = _stage(config, repo_url, branch, room)
         if isinstance(picked, LocalRoom):
             ui.step(6, STEPS, "Files")
@@ -584,6 +592,7 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
             files = _download(client, picked.room_id, config)
         batch = _generate(staged, files, resolved, settings.seed, parallel, Path(config.rom_dir), settings.spoiler,
                           settings.progression_balancing)
+        held.close()  # Done with the stage: another cap can use it while this one shows the results
         _done(batch, room)
         return 0
     except KeyboardInterrupt:
@@ -599,6 +608,9 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         return 1
     except LoginError as e:
         ui.error_panel("Login failed", str(e))
+        return 1
+    except stage.StageBusy as e:
+        ui.error_panel("Archipelago is in use", str(e))
         return 1
     except pipeline.GenerationError as e:
         ui.error_panel("Generation failed", str(e))
@@ -620,6 +632,7 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
         ui.error_panel("Couldn't read or write a file", str(e))
         return 1
     finally:
+        held.close()
         if client:
             client.close()
 
