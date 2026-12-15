@@ -69,6 +69,7 @@ Banjo-Tooie:
 Skyward Sword:
   # The other presets except junk check the whole multiworld for each location, which is slow in big multiworlds
   hint_distribution: location_and_item_hints_only
+  got_dungeon_requirement: required  # Broken on patcher side so can cause logic issues with 1 check and goal if set to unrequired
 Ship of Harkinian:
   triggers:
   - option_category: Ship of Harkinian
