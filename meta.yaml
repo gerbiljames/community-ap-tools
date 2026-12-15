@@ -64,7 +64,7 @@ A Hat in Time:
   MaxExtraTimePieces: 16
 Jigsaw:
   percentage_fillers_itempool: 0
-Yacht Dice:
+Yacht Dice Bliss:
   include_scores: []
 Banjo-Tooie:
   # Prevent woth hinting which is slow in big multiworlds
