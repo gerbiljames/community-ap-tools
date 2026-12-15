@@ -1,6 +1,6 @@
 # community-ap-tools
 
-`cap` is a command line tool for running Community AP. For now it generates lobby rooms: it downloads a room's YAMLs and apworlds, generates the room with any branch of Archipelago, and can run several generations at once.
+`cap` is a command line tool for generating Community APs. It downloads a Community AP's YAMLs and apworlds from its lobby room, generates it with any branch of Archipelago, and can run several generations at once.
 
 ![cap generating a room, with three generations running in parallel](docs/screenshot.png)
 
