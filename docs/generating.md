@@ -13,11 +13,11 @@ cap
    - Asks which branch of Archipelago to generate with, from the saved repository: `gerbiljames/Archipelago-Crystal` unless you changed it (see [Lobby, repository and branch](#lobby-repository-and-branch)). It defaults to `community-ap`, and branch names complete as you type. `cap` names the repository wherever it shows the branch.
    - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.
    - Asks how many generations to run in parallel (see [Several generations at once](#several-generations-at-once)).
-   - Shows the settings it will generate with: progression balancing, the spoiler level, the option limits, and the seed. Answer yes to "Change any of these?" to change them for this run. The command line flags (`--no-progression-balancing`, `--spoiler N`, `--no-limits`, `--seed N`) set what it starts from.
+   - Shows the settings it will generate with: progression balancing, the spoiler level, the option limits, the patches, and the seed. Answer yes to "Change any of these?" to change them for this run. The command line flags (`--no-progression-balancing`, `--spoiler N`, `--no-limits`, `--no-patches`, `--seed N`) set what it starts from.
 5. **Archipelago:** clones that branch into its own checkout the first time, or updates its checkout to the newest commit, and installs its dependencies into a Python env (see [Several runs at once](#several-runs-at-once)).
 6. **Download:** downloads the room's YAMLs and apworlds from the lobby. With zips, they were unpacked at step 2 instead.
 7. **Generate:**
-   - Puts the apworlds the room's games need in the run's own Archipelago folder, writes the [meta file](meta-and-limits.md), and applies the [option limits](meta-and-limits.md#option-limits) while generating.
+   - Puts the apworlds the room's games need in the run's own Archipelago folder, applies the [patches](patches.md) for them, writes the [meta file](meta-and-limits.md), and applies the [option limits](meta-and-limits.md#option-limits) while generating.
    - Checks the ROMs the room's games need (see [ROMs](#roms)), and asks for any it can't find.
    - Runs the generations, showing each one's progress, CPU and memory.
 8. **Done:** shows where each output zip is. The spoiler is inside each zip.
@@ -60,7 +60,7 @@ Each run goes in its own folder, `runs/<room id>/generations/<date-time>/`, with
 - `generations.json`: the record of the run, with the checkout and commit it generated with, and each generation's result, seed, time, peak memory and CPU. It's written even if the run is stopped with Ctrl-C.
 - `Players/`: the YAMLs and the meta file it generated with
 - `limits.json`: the option limits it applied, if any did
-- `archipelago/`: Archipelago's folder for the run, with the apworlds it loaded in `worlds/`, its `host.yaml`, and Archipelago's own logs
+- `archipelago/`: Archipelago's folder for the run, with the apworlds it loaded in `worlds/` (patched, if any were), its `host.yaml`, and Archipelago's own logs
 
 So the folder has what's needed to generate the same seed again. The room's zips and the apworlds it didn't use are deleted when the run ends. A run that stops before generating, say on a missing ROM, leaves no folder.
 
@@ -115,6 +115,7 @@ Older versions of `cap` kept one checkout in `~/.local/share/community-ap-tools/
   - An apworld's game comes from its `archipelago.json`, a Manual world's `data/game.json`, or the `game = "..."` lines in its code. Ones that don't show it are installed anyway.
   - If a room game still has no world, every apworld is loaded once to find which one holds it, and only the ones holding room games are kept.
   - Worlds already in the branch aren't in that zip, so the branch's own copy is used.
+- **[Patches](patches.md):** the community's fixes for the room's apworlds, each for particular versions. One that can't be applied is left out with a warning.
 - **[Meta file](meta-and-limits.md):** only the sections for the room's games are kept. `Generate.py` stops on a section for a game that isn't installed, and warns about every other game's section for every YAML. Options a world doesn't have are left out too, with a warning.
 - **[Option limits](meta-and-limits.md#option-limits):** only the limits for the room's games apply. One naming an option the world doesn't have, or one that isn't a number, is left out with a warning.
 - **Python's `-O`,** as Archipelago's release builds run: a few locations being out of reach then only gets a warning rather than failing the whole generation, which in a room this big is usually what you want. A game that can't be beaten still fails it. `cap` warns after the run when a seed has locations out of reach; the log lists them under "Could not access required locations". `-O` also skips Archipelago's internal `assert` checks.

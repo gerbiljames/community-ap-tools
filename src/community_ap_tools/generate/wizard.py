@@ -259,7 +259,7 @@ def _summary(load_room: Callable[[], RoomView], config: Config, community: Commu
              repo_url: str, branch: str | None) -> tuple[RoomView, str, ResolvedFiles]:
     ui.step(4, STEPS, "Check the room")
     room = load_room()
-    with ui.console.status("Getting the meta file and option limits…"):
+    with ui.console.status("Getting the meta file, option limits and patches…"):
         resolved = community.resolve(config)
     for warning in resolved.warnings:
         ui.warn(escape(warning))
@@ -286,6 +286,7 @@ def _summary(load_room: Callable[[], RoomView], config: Config, community: Commu
     details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]from {escape(repo_name(repo_url))}[/]")
     details.add_row("[dim]Meta file[/]", escape(resolved.meta.description))
     details.add_row("[dim]Option limits[/]", escape(resolved.limits.description) if resolved.limits else "none")
+    details.add_row("[dim]Patches[/]", escape(resolved.patches.description) if resolved.patches else "none")
     ui.console.print(Panel(details, border_style="cyan", expand=False))
     ui.console.print(table)
 
@@ -321,22 +322,26 @@ class RunSettings:
     progression_balancing: bool
     option_limits: bool
     """Whether to apply the option limits, when there are some"""
+    patches: bool = True
+    """Whether to apply the community's patches to the room's apworlds, when there are some"""
 
 
-def describe_settings(settings: RunSettings, has_limits: bool) -> str:
+def describe_settings(settings: RunSettings, has_limits: bool, has_patches: bool = False) -> str:
     parts = [
         f"progression balancing {'on' if settings.progression_balancing else 'off'}",
         f"spoiler {SPOILER_LEVELS.get(settings.spoiler, str(settings.spoiler))}",
     ]
     if has_limits:
         parts.append(f"option limits {'on' if settings.option_limits else 'off'}")
+    if has_patches:
+        parts.append(f"patches {'on' if settings.patches else 'off'}")
     parts.append("random seeds" if settings.seed is None else f"seeds from {settings.seed}")
     return " · ".join(parts)
 
 
-def ask_settings(settings: RunSettings, has_limits: bool) -> RunSettings:
+def ask_settings(settings: RunSettings, has_limits: bool, has_patches: bool = False) -> RunSettings:
     """Shows the generation settings, and asks for changes only if the user wants any."""
-    ui.info(f"Settings: {describe_settings(settings, has_limits)}")
+    ui.info(f"Settings: {describe_settings(settings, has_limits, has_patches)}")
     if not _ask(questionary.confirm("Change any of these?", default=False)):
         return settings
 
@@ -353,6 +358,12 @@ def ask_settings(settings: RunSettings, has_limits: bool) -> RunSettings:
     limits = settings.option_limits
     if has_limits:
         limits = _ask(questionary.confirm("Apply the option limits?", default=settings.option_limits))
+    patches = settings.patches
+    if has_patches:
+        patches = _ask(questionary.confirm(
+            "Apply the community's patches?", default=settings.patches,
+            instruction="(fixes for some games' apworlds, such as slow generation) ",
+        ))
 
     def valid(text: str) -> bool | str:
         text = text.strip()
@@ -363,8 +374,8 @@ def ask_settings(settings: RunSettings, has_limits: bool) -> RunSettings:
         instruction="(empty for random; parallel generations use the seeds after it)", validate=valid,
     )).strip()
     changed = RunSettings(seed=int(seed_text) if seed_text else None, spoiler=spoiler,
-                          progression_balancing=balancing, option_limits=limits)
-    ui.ok(f"Settings: {describe_settings(changed, has_limits)}")
+                          progression_balancing=balancing, option_limits=limits, patches=patches)
+    ui.ok(f"Settings: {describe_settings(changed, has_limits, has_patches)}")
     return changed
 
 
@@ -494,10 +505,13 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
               parallel: int, rom_dir: Path, spoiler: int, progression_balancing: bool) -> Batch:
     ui.step(7, STEPS, "Generate")
     with ui.console.status("Loading Archipelago's worlds…"):
-        prepared = pipeline.prepare_generation(staged.path, files, resolved.meta.path, resolved.limits_path)
+        prepared = pipeline.prepare_generation(staged.path, files, resolved.meta.path, resolved.limits_path,
+                                               resolved.patches)
     ui.ok(escape(pipeline.describe_apworlds(prepared.apworlds)))
     for warning in pipeline.preparation_warnings(prepared):
         ui.warn(escape(warning))
+    for patch in prepared.patches.applied:
+        ui.ok(escape(patch.describe()))
     filtered = prepared.meta
     game_sections = [s for s in filtered.meta if s not in ("meta_description", None)]
     ui.ok(f"Meta file ready [dim](settings for {len(game_sections)} of the room's games)[/]")
@@ -512,7 +526,7 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
         ui.info("Progression balancing is off for these generations")
     batch = new_batch(staged.path, files.players_dir, files.run_dir, parallel, seed,
                       prepared.limits_path, spoiler, progression_balancing, user_dir=files.user_dir,
-                      commit=staged.commit)
+                      commit=staged.commit, patches=[p.to_dict() for p in prepared.patches.applied])
     ui.info(f"Starting {ui.plural(parallel, 'generation')} [dim]({escape(str(batch.folder))})[/]")
     with view.LiveView() as on_update:
         run_batch(batch, on_update)
@@ -593,9 +607,12 @@ def run_wizard(community: CommunityFiles | None = None, seed: int | None = None,
             parallel = ask_parallel()
         settings = ask_settings(RunSettings(seed=seed, spoiler=spoiler, progression_balancing=progression_balancing,
                                             option_limits=resolved.limits is not None),
-                                has_limits=resolved.limits is not None)
+                                has_limits=resolved.limits is not None,
+                                has_patches=bool(resolved.patches and resolved.patches.index))
         if not settings.option_limits:
             resolved = dataclasses.replace(resolved, limits=None)
+        if not settings.patches:
+            resolved = dataclasses.replace(resolved, patches=None)
         staged = _stage(config, repo_url, branch, room, held)
         if isinstance(picked, LocalRoom):
             ui.step(6, STEPS, "Files")

@@ -134,16 +134,30 @@ _REPO_FOR_RUN = click.option(
 _NO_LIMITS = click.option("--no-limits", is_flag=True, help="Generate without the option limits.")
 
 
-def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits: bool) -> CommunityFiles:
+_PATCHES = click.option(
+    "--patches", "patches_dir", type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Folder with a patches.yaml and its patches to use instead of the Community AP ones, which are "
+         "downloaded: for testing a patch.",
+)
+_NO_PATCHES = click.option("--no-patches", is_flag=True,
+                           help="Generate with the room's apworlds as they are, without the community's patches.")
+
+
+def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits: bool,
+                     patches_dir: Path | None, no_patches: bool) -> CommunityFiles:
     if limits_path and no_limits:
         raise click.UsageError("Use --limits or --no-limits, not both.")
-    return CommunityFiles(meta_path, limits_path, no_limits)
+    if patches_dir and no_patches:
+        raise click.UsageError("Use --patches or --no-patches, not both.")
+    return CommunityFiles(meta_path, limits_path, no_limits, patches_dir, no_patches)
 
 
 @click.group("gen", invoke_without_command=True)
 @_META
 @_LIMITS
 @_NO_LIMITS
+@_PATCHES
+@_NO_PATCHES
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @_REPO_FOR_RUN
@@ -152,11 +166,12 @@ def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits
 @_NO_BALANCING
 @click.pass_context
 def gen(ctx: click.Context, meta_path: Path | None, limits_path: Path | None, no_limits: bool,
-        seed: int | None, parallel: int | None, repo: str | None, branch: str | None, spoiler: int,
+        patches_dir: Path | None, no_patches: bool, seed: int | None, parallel: int | None, repo: str | None, branch: str | None, spoiler: int,
         no_balancing: bool) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits), seed, parallel, branch, spoiler,
+        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits, patches_dir, no_patches),
+                            seed, parallel, branch, spoiler,
                             repo, progression_balancing=not no_balancing))
 
 
@@ -224,6 +239,8 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path, user_dir: Pat
 @_META
 @_LIMITS
 @_NO_LIMITS
+@_PATCHES
+@_NO_PATCHES
 @_SPOILER
 @_NO_BALANCING
 @_REPO_FOR_RUN
@@ -238,7 +255,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path, user_dir: Pat
                    "Defaults to the roms folder in the tool's data folder.")
 def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None, seed: int | None,
             parallel: int | None, meta_path: Path | None,
-            limits_path: Path | None, no_limits: bool, spoiler: int, no_balancing: bool, repo: str | None,
+            limits_path: Path | None, no_limits: bool, patches_dir: Path | None, no_patches: bool, spoiler: int, no_balancing: bool, repo: str | None,
             branch: str | None, no_stage: bool, output: Path | None, rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
 
@@ -248,7 +265,7 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
     progress, CPU and memory. The exit code is 0 if at least one succeeded.
     """
     parallel = parallel or 1
-    asked = _community_files(meta_path, limits_path, no_limits)
+    asked = _community_files(meta_path, limits_path, no_limits, patches_dir, no_patches)
     if room and yamls_zip:
         raise click.UsageError("Give a room or --yamls, not both.")
     if not room and not yamls_zip:
@@ -267,6 +284,7 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
             ui.warn(escape(warning))
         ui.info(f"Meta file: {escape(resolved.meta.description)}")
         ui.info(f"Option limits: {escape(resolved.limits.description) if resolved.limits else 'none'}")
+        ui.info(f"Patches: {escape(resolved.patches.description) if resolved.patches else 'none'}")
         if ref is None:
             assert yamls_zip is not None
             run_dir = pipeline.local_run_dir(Path(config.runs_dir), yamls_zip, apworlds_zip)
@@ -284,10 +302,13 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
                 files = _do_fetch(client, ref.room_id, work, pipeline.stage_version(staged.path))
         staged_path = staged.path
 
-        prepared = pipeline.prepare_generation(staged_path, files, resolved.meta.path, resolved.limits_path)
+        prepared = pipeline.prepare_generation(staged_path, files, resolved.meta.path, resolved.limits_path,
+                                               resolved.patches)
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
         for warning in pipeline.preparation_warnings(prepared):
             ui.warn(escape(warning))
+        for patch in prepared.patches.applied:
+            ui.ok(escape(patch.describe()))
         filtered = prepared.meta
         for game, option in filtered.dropped_options:
             ui.warn(f"Left out meta option {escape(game)}: {escape(option)}, which this world doesn't have")
@@ -299,7 +320,8 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
             ui.info("Progression balancing is off for these generations")
         batch = new_batch(staged_path, files.players_dir, files.run_dir, parallel, seed,
                           prepared.limits_path, spoiler, progression_balancing=not no_balancing,
-                          user_dir=files.user_dir, commit=staged.commit)
+                          user_dir=files.user_dir, commit=staged.commit,
+                          patches=[p.to_dict() for p in prepared.patches.applied])
         ui.info(f"Starting {ui.plural(parallel, 'generation')} in {escape(str(batch.folder))}")
         with view.LiveView() as on_update:
             run_batch(batch, on_update)

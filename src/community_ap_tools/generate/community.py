@@ -1,5 +1,5 @@
-"""Files the community keeps at the root of the community-ap-tools repository: the meta file and
-the option limits.
+"""Files the community keeps in the community-ap-tools repository: the meta file, the option limits
+and the patches for apworlds.
 
 `cap` downloads each on every run, so a change to one reaches every `cap` without a new release.
 The last download is kept, for when a download fails.
@@ -16,11 +16,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 
 from .. import __version__
 from ..config import Config
+
+if TYPE_CHECKING:
+    from .patches import PatchSet
 
 
 class CommunityFileError(Exception):
@@ -54,13 +58,13 @@ def _write_atomically(path: Path, content: bytes) -> None:
 
 
 def download(cache_dir: Path, name: str, url: str, check: Callable[[str, str], object], label: str,
-             flag: str, transport: httpx.BaseTransport | None = None) -> Source:
+             flag: str | None, transport: httpx.BaseTransport | None = None) -> Source:
     """The file at `url`, downloaded if it changed since the last run and kept in `cache_dir` as
     `name`. If the download fails, the last one is used, with a warning. A download that `check`
     rejects never replaces it.
 
     `check(text, name)` raises ValueError unless the text is a valid file of its kind. `label` names
-    the file in messages, and `flag` is the option that uses a file of the user's own instead.
+    the file in messages, and `flag` is the option that uses a file of the user's own instead, if any.
     """
     path = cache_dir / name
     state_path = cache_dir / f"{name}.json"
@@ -82,7 +86,8 @@ def download(cache_dir: Path, name: str, url: str, check: Callable[[str, str], o
     def fall_back(reason: str) -> Source:
         if not saved:
             raise CommunityFileError(
-                f"Couldn't download the {label} from {url}: {reason}. Use {flag} FILE to use a file of your own."
+                f"Couldn't download the {label} from {url}: {reason}."
+                + (f" Use {flag} FILE to use a file of your own." if flag else "")
             )
         when = str(state.get("downloaded_at", "an earlier run"))[:10]
         return Source(path, describe(), warning=(
@@ -119,11 +124,13 @@ def download(cache_dir: Path, name: str, url: str, check: Callable[[str, str], o
 
 @dataclass
 class ResolvedFiles:
-    """The meta file and option limits a run uses."""
+    """The meta file, option limits and patches a run uses."""
 
     meta: Source
     limits: Source | None
     """None when the run uses no option limits"""
+    patches: PatchSet | None = None
+    """None when the run uses no patches"""
 
     @property
     def limits_path(self) -> Path | None:
@@ -131,7 +138,7 @@ class ResolvedFiles:
 
     @property
     def warnings(self) -> list[str]:
-        return [s.warning for s in (self.meta, self.limits) if s and s.warning]
+        return [s.warning for s in (self.meta, self.limits, self.patches) if s and s.warning]
 
 
 @dataclass
@@ -141,13 +148,17 @@ class CommunityFiles:
     meta_path: Path | None = None
     limits_path: Path | None = None
     no_limits: bool = False
+    patches_dir: Path | None = None
+    no_patches: bool = False
 
     def resolve(self, config: Config) -> ResolvedFiles:
         from .meta import resolve_meta
         from .limits import resolve_limits
+        from .patches import resolve_patches
 
         cache = config.community_cache_dir()
         meta = resolve_meta(self.meta_path, cache, config.community_file_url("meta.yaml"))
         limits = resolve_limits(self.limits_path, self.no_limits, cache,
                                   config.community_file_url("limits.yaml"))
-        return ResolvedFiles(meta, limits)
+        patches = resolve_patches(self.patches_dir, self.no_patches, cache, config.community_file_url("patches/"))
+        return ResolvedFiles(meta, limits, patches)

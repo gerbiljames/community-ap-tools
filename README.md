@@ -39,6 +39,7 @@ cap logout                                  # log out, on the lobby too
 
 - [Generating a room](docs/generating.md): the steps, parallel generations, ROMs, and what `cap` does before generating
 - [The meta file and option limits](docs/meta-and-limits.md): the community settings every generation uses, kept in this repository
+- [Patches for apworlds](docs/patches.md): fixes for games' apworlds that `cap` applies before generating, and how to add one
 - [Logging in](docs/logging-in.md): how `cap` logs in to the lobby, and how to log it out
 - [Where things go](docs/files.md): `cap`'s settings, downloads and generations on disk
 

@@ -361,6 +361,8 @@ class Batch:
     """The Archipelago checkout the generations ran in"""
     commit: str | None = None
     """Its commit"""
+    patches: list[dict[str, Any]] = field(default_factory=list)
+    """The community's patches applied to the apworlds the generations load"""
 
     @property
     def succeeded(self) -> list[Generation]:
@@ -396,6 +398,7 @@ class Batch:
             "started_at": self.started_at,
             "checkout": self.checkout,
             "commit": self.commit,
+            "patches_applied": self.patches,
             "cpu_count": self.system.cpu_count,
             "memory_total_bytes": self.system.memory_total,
             "peak_system_memory_used_bytes": self.peak_system_memory,
@@ -408,7 +411,7 @@ class Batch:
 def new_batch(stage: Path, players_dir: Path, folder: Path, count: int, seed: int | None,
               limits_path: Path | None = None, spoiler: int = DEFAULT_SPOILER,
               progression_balancing: bool = True, user_dir: Path | None = None,
-              commit: str | None = None) -> Batch:
+              commit: str | None = None, patches: list[dict[str, Any]] | None = None) -> Batch:
     """Generations for one run, each in its own gen-N folder in the run's folder."""
     started = datetime.now()
     generations = [
@@ -427,7 +430,7 @@ def new_batch(stage: Path, players_dir: Path, folder: Path, count: int, seed: in
     ]
     folder.mkdir(parents=True, exist_ok=True)
     return Batch(folder=folder, generations=generations, started_at=started.isoformat(timespec="seconds"),
-                 checkout=str(stage), commit=commit)
+                 checkout=str(stage), commit=commit, patches=patches or [])
 
 
 def _sample_system(batch: Batch) -> None:

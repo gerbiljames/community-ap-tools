@@ -40,6 +40,15 @@ def test_changing_the_settings(monkeypatch):
     assert len(asked) == 5
 
 
+def test_turning_patches_off(monkeypatch):
+    assert "patches on" in describe_settings(USUAL, has_limits=True, has_patches=True)
+    asked = _answers(monkeypatch, True, True, 1, True, False, "")
+    changed = ask_settings(USUAL, has_limits=True, has_patches=True)
+    assert changed == RunSettings(seed=None, spoiler=1, progression_balancing=True, option_limits=True, patches=False)
+    assert "patches off" in describe_settings(changed, has_limits=True, has_patches=True)
+    assert len(asked) == 6
+
+
 def test_without_option_limits_there_is_no_limits_question(monkeypatch):
     unlimited = RunSettings(seed=5, spoiler=1, progression_balancing=True, option_limits=False)
     asked = _answers(monkeypatch, True, True, 0, "")

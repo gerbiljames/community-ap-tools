@@ -1,0 +1,8 @@
+# Patches for apworlds, which cap applies to a room's worlds before generating. See docs/patches.md.
+# Each is a unified diff in this folder, for the versions it lists: `versions` are the apworld's
+# world_version, and `sha256` the hashes of whole apworld files, for worlds without one.
+Skyward Sword:
+  - name: skip unused hint calculations
+    versions: ["0.5.6"]
+    file: skyward-sword-0.5.6-pr57.patch
+    source: https://github.com/Battlecats59/SSArchipelago/pull/57

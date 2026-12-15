@@ -23,6 +23,7 @@ from ..lobby.client import LobbyClient, ProgressCallback
 from . import list_games as list_games_module
 from .meta import FilteredMeta, filter_meta, load_meta, write_meta
 from .limits import FittedLimits, fit_limits, load_limits, write_fitted
+from .patches import PatchResult, PatchSet, apply_patches
 from .stage import StageError, archipelago_env, venv_python
 
 # apworlds the tool put in the stage's custom_worlds, so that the next room starts clean
@@ -394,6 +395,8 @@ class Preparation:
     """Games in the room's YAMLs"""
     missing_games: set[str]
     """Games in the room's YAMLs that no world handles, even with every apworld installed"""
+    patches: PatchResult = field(default_factory=PatchResult)
+    """The community's patches applied to the room's apworlds, and why any weren't"""
 
 
 def _find_missed_apworlds(stage: Path, user_dir: Path, selection: ApworldSelection, wanted: set[str]) -> StageWorlds:
@@ -422,9 +425,10 @@ def _find_missed_apworlds(stage: Path, user_dir: Path, selection: ApworldSelecti
     return narrowed
 
 
-def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None) -> Preparation:
+def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None,
+                       patches: PatchSet | None = None) -> Preparation:
     """Gets the run's folder ready to generate the room with the stage: the apworlds and host.yaml
-    in its Archipelago user folder, the meta file and the option limits."""
+    in its Archipelago user folder, with the patches applied, the meta file and the option limits."""
     from .parallel import ensure_host_yaml
 
     user_dir = files.user_dir
@@ -434,6 +438,7 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
     worlds = list_games(stage, user_dir)
     if wanted - set(worlds.options) and selection.skipped:
         worlds = _find_missed_apworlds(stage, user_dir, selection, wanted)
+    patched = apply_patches(patches, wanted, worlds.sources, user_dir / "worlds") if patches else PatchResult()
     # Only the room's games: a section for any other game makes Generate.py warn, for every YAML,
     # that the YAML doesn't have that game
     room_worlds = {game: options for game, options in worlds.options.items() if game in wanted}
@@ -448,7 +453,7 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
     ensure_host_yaml(stage, user_dir)
     return Preparation(meta=filtered, apworlds=selection, limits=fitted,
                        limits_path=fitted_path if fitted.ranges else None,
-                       games=wanted, missing_games=wanted - set(worlds.options))
+                       games=wanted, missing_games=wanted - set(worlds.options), patches=patched)
 
 
 def describe_apworlds(selection: ApworldSelection) -> str:
@@ -472,6 +477,7 @@ def preparation_warnings(prepared: Preparation) -> list[str]:
     """Problems with the room's worlds that the user should know about before generating."""
     warnings = []
     warnings.extend(prepared.limits.warnings)
+    warnings.extend(prepared.patches.warnings)
     if prepared.apworlds.broken:
         names = ", ".join(sorted(a.name for a in prepared.apworlds.broken))
         warnings.append(f"Left out apworlds that aren't valid zips, so would stop Archipelago loading: {names}")
