@@ -15,7 +15,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -37,6 +37,9 @@ class RoomFiles:
     players_dir: Path
     apworlds: list[Path]
     yaml_count: int
+    fetch_all_apworlds: Callable[[], list[Path]] | None = None
+    """Downloads every apworld the room enables in place of `apworlds`, when those are only the
+    ones the lobby says its YAMLs use. None when there are no more to get."""
 
     @property
     def user_dir(self) -> Path:
@@ -116,16 +119,22 @@ def fetch_room(
     yamls_progress: ProgressCallback | None = None,
     apworlds_progress: ProgressCallback | None = None,
 ) -> RoomFiles:
-    """Downloads the room's YAMLs and apworlds into `run_dir`, and unpacks them there."""
+    """Downloads the room's YAMLs and the apworlds they use into `run_dir`, and unpacks them there.
+    The client has to stay open for as long as the files' `fetch_all_apworlds` may be called."""
     downloads = run_dir / "downloads"
 
     yamls_zip = client.download_yamls(room_id, downloads / "yamls.zip", yamls_progress)
     players = _extract_flat(yamls_zip, run_dir / "Players", ".yaml")
 
-    apworlds_zip = client.download_apworlds(room_id, downloads / "apworlds.zip", apworlds_progress)
-    apworlds = _extract_flat(apworlds_zip, run_dir / "apworlds", ".apworld", prefix="custom_worlds/")
+    def unpack(apworlds_zip: Path) -> list[Path]:
+        return _extract_flat(apworlds_zip, run_dir / "apworlds", ".apworld", prefix=_APWORLDS_PREFIX)
 
-    return RoomFiles(run_dir=run_dir, players_dir=run_dir / "Players", apworlds=apworlds, yaml_count=len(players))
+    def fetch_all() -> list[Path]:
+        return unpack(client.download_all_apworlds(room_id, downloads / "all-apworlds.zip"))
+
+    apworlds = unpack(client.download_used_apworlds(room_id, downloads / "apworlds.zip", apworlds_progress))
+    return RoomFiles(run_dir=run_dir, players_dir=run_dir / "Players", apworlds=apworlds, yaml_count=len(players),
+                     fetch_all_apworlds=fetch_all)
 
 
 class LocalFilesError(Exception):
@@ -425,19 +434,38 @@ def _find_missed_apworlds(stage: Path, user_dir: Path, selection: ApworldSelecti
     return narrowed
 
 
-def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None,
-                       patches: PatchSet | None = None) -> Preparation:
-    """Gets the run's folder ready to generate the room with the stage: the apworlds and host.yaml
-    in its Archipelago user folder, with the patches applied, the meta file and the option limits."""
-    from .parallel import ensure_host_yaml
-
-    user_dir = files.user_dir
-    wanted = room_games(files.players_dir)
-    selection = select_apworlds(files.apworlds, wanted)
+def _install_needed(stage: Path, user_dir: Path, apworlds: list[Path],
+                    wanted: set[str]) -> tuple[ApworldSelection, StageWorlds]:
+    """Installs the apworlds that the wanted games need, and loads them to see what they hold."""
+    selection = select_apworlds(apworlds, wanted)
     install_apworlds(user_dir, selection.installed)
     worlds = list_games(stage, user_dir)
     if wanted - set(worlds.options) and selection.skipped:
         worlds = _find_missed_apworlds(stage, user_dir, selection, wanted)
+    return selection, worlds
+
+
+def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None,
+                       patches: PatchSet | None = None,
+                       on_fetch_all: Callable[[set[str]], None] | None = None) -> Preparation:
+    """Gets the run's folder ready to generate the room with the stage: the apworlds and host.yaml
+    in its Archipelago user folder, with the patches applied, the meta file and the option limits.
+
+    `on_fetch_all` is called with the games that have no world before every apworld in the room is
+    downloaded to look for them."""
+    from .parallel import ensure_host_yaml
+
+    user_dir = files.user_dir
+    wanted = room_games(files.players_dir)
+    selection, worlds = _install_needed(stage, user_dir, files.apworlds, wanted)
+    missing = wanted - set(worlds.options)
+    if missing and files.fetch_all_apworlds:
+        # The lobby goes by the game names in its index. One that's named differently there, or an
+        # apworld that only loads alongside another, needs the rest of the room's apworlds
+        if on_fetch_all:
+            on_fetch_all(missing)
+        files.apworlds = files.fetch_all_apworlds()
+        selection, worlds = _install_needed(stage, user_dir, files.apworlds, wanted)
     patched = apply_patches(patches, wanted, worlds.sources, user_dir / "worlds") if patches else PatchResult()
     # Only the room's games: a section for any other game makes Generate.py warn, for every YAML,
     # that the YAML doesn't have that game
@@ -454,6 +482,10 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
     return Preparation(meta=filtered, apworlds=selection, limits=fitted,
                        limits_path=fitted_path if fitted.ranges else None,
                        games=wanted, missing_games=wanted - set(worlds.options), patches=patched)
+
+
+def describe_fetch_all(missing: set[str]) -> str:
+    return f"No world for {', '.join(sorted(missing))} yet: downloading every apworld in the room to look for it"
 
 
 def describe_apworlds(selection: ApworldSelection) -> str:

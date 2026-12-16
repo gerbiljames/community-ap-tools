@@ -27,7 +27,7 @@ The same steps are available one at a time, for scripts:
 ```sh
 cap login <room URL or lobby URL>           # log in with Discord, through the browser
 cap gen stage                               # clone or update Archipelago, install its dependencies
-cap gen fetch <room URL or ID>              # download the room's YAMLs and apworlds
+cap gen fetch <room URL or ID>              # download the room's YAMLs and the apworlds they use
 cap gen run <room URL or ID>                # all of the above, then generate
 cap gen run --yamls Y.zip --apworlds A.zip  # generate from a room's zips, without logging in
 cap logout                                  # log out, on the lobby too

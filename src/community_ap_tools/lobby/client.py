@@ -144,6 +144,10 @@ class LobbyClient:
         """Zip of every YAML in the room."""
         return self._download(f"/room/{room_id}/yamls", dest, progress)
 
-    def download_apworlds(self, room_id: str, dest: Path, progress: ProgressCallback | None = None) -> Path:
-        """Zip of the apworlds the room's manifest resolves to."""
+    def download_used_apworlds(self, room_id: str, dest: Path, progress: ProgressCallback | None = None) -> Path:
+        """Zip of the apworlds for the games the room's YAMLs can roll."""
+        return self._download(f"/room/{room_id}/worlds/download_used", dest, progress)
+
+    def download_all_apworlds(self, room_id: str, dest: Path, progress: ProgressCallback | None = None) -> Path:
+        """Zip of every apworld the room's manifest resolves to, usually the whole index."""
         return self._download(f"/room/{room_id}/worlds/download_all", dest, progress)

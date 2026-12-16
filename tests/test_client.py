@@ -101,11 +101,11 @@ def test_download_reports_progress_and_writes_file(client, tmp_path):
 
 @respx.mock
 def test_failed_download_leaves_nothing(client, tmp_path):
-    respx.get(f"{LOBBY}/room/{ROOM}/worlds/download_all").mock(
+    respx.get(f"{LOBBY}/room/{ROOM}/worlds/download_used").mock(
         return_value=httpx.Response(303, headers={"location": "/auth/login?redirect=/room"})
     )
     with pytest.raises(NotLoggedIn):
-        client.download_apworlds(ROOM, tmp_path / "apworlds.zip")
+        client.download_used_apworlds(ROOM, tmp_path / "apworlds.zip")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -139,7 +139,7 @@ def test_every_broken_world_of_a_room_is_listed(tmp_path):
     transport = httpx.MockTransport(lambda request: _streaming(409, reason.encode()))
     with LobbyClient(LOBBY, "t", transport=transport) as client:
         with pytest.raises(LobbyError) as e:
-            client.download_apworlds(ROOM, tmp_path / "apworlds.zip")
+            client.download_used_apworlds(ROOM, tmp_path / "apworlds.zip")
     assert reason in str(e.value)
 
 
@@ -147,7 +147,7 @@ def test_refusal_of_a_download_gives_the_lobbys_reason(tmp_path):
     transport = httpx.MockTransport(lambda request: _streaming(403, b"Your account isn't allowed to do that"))
     with LobbyClient(LOBBY, "t", transport=transport) as client:
         with pytest.raises(Forbidden, match="isn't allowed"):
-            client.download_apworlds(ROOM, tmp_path / "apworlds.zip")
+            client.download_used_apworlds(ROOM, tmp_path / "apworlds.zip")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -163,3 +163,9 @@ def test_403_is_a_refusal_not_a_lost_login(client):
     respx.get(f"{LOBBY}/api/room/{ROOM}").mock(return_value=httpx.Response(403, text="Not your room"))
     with pytest.raises(Forbidden, match="Not your room"):
         client.room_info(ROOM)
+
+
+@respx.mock
+def test_all_apworlds_are_the_rooms_whole_set(client, tmp_path):
+    respx.get(f"{LOBBY}/room/{ROOM}/worlds/download_all").mock(return_value=httpx.Response(200, content=b"zip"))
+    assert client.download_all_apworlds(ROOM, tmp_path / "all.zip").read_bytes() == b"zip"

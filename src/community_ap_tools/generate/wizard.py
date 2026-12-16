@@ -505,8 +505,9 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
               parallel: int, rom_dir: Path, spoiler: int, progression_balancing: bool) -> Batch:
     ui.step(7, STEPS, "Generate")
     with ui.console.status("Loading Archipelago's worlds…"):
-        prepared = pipeline.prepare_generation(staged.path, files, resolved.meta.path, resolved.limits_path,
-                                               resolved.patches)
+        prepared = pipeline.prepare_generation(
+            staged.path, files, resolved.meta.path, resolved.limits_path, resolved.patches,
+            on_fetch_all=lambda missing: ui.info(escape(pipeline.describe_fetch_all(missing))))
     ui.ok(escape(pipeline.describe_apworlds(prepared.apworlds)))
     for warning in pipeline.preparation_warnings(prepared):
         ui.warn(escape(warning))

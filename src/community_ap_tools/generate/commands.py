@@ -199,7 +199,7 @@ def stage_cmd(repo: str | None, branch: str | None) -> None:
 @gen.command("fetch")
 @click.argument("room")
 def fetch_cmd(room: str) -> None:
-    """Download a room's YAMLs and apworlds. ROOM is the room's URL or ID."""
+    """Download a room's YAMLs and the apworlds they use. ROOM is the room's URL or ID."""
     config = Config.load()
     ref = _room(room, config)
     room_id = ref.room_id
@@ -294,16 +294,18 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
             ui.ok(f"Unpacked {ui.plural(files.yaml_count, 'YAML')} and {ui.plural(len(files.apworlds), 'apworld')} "
                   f"to {escape(str(files.run_dir))}")
         else:
-            with _client(ref.lobby_url or "") as client:
-                client.check_login()
-                staged = _staged(config, no_stage, repo, branch, held)
-                work = pipeline.new_work_folder(
-                    output or pipeline.run_dir_for(Path(config.runs_dir), ref.room_id) / "generations")
-                files = _do_fetch(client, ref.room_id, work, pipeline.stage_version(staged.path))
+            # Open until the end too: preparing the generation may need more of the room's apworlds
+            client = held.enter_context(_client(ref.lobby_url or ""))
+            client.check_login()
+            staged = _staged(config, no_stage, repo, branch, held)
+            work = pipeline.new_work_folder(
+                output or pipeline.run_dir_for(Path(config.runs_dir), ref.room_id) / "generations")
+            files = _do_fetch(client, ref.room_id, work, pipeline.stage_version(staged.path))
         staged_path = staged.path
 
-        prepared = pipeline.prepare_generation(staged_path, files, resolved.meta.path, resolved.limits_path,
-                                               resolved.patches)
+        prepared = pipeline.prepare_generation(
+            staged_path, files, resolved.meta.path, resolved.limits_path, resolved.patches,
+            on_fetch_all=lambda missing: ui.info(escape(pipeline.describe_fetch_all(missing))))
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
         for warning in pipeline.preparation_warnings(prepared):
             ui.warn(escape(warning))

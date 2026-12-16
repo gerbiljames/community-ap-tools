@@ -470,6 +470,73 @@ def test_every_apworld_is_kept_if_the_found_one_needs_another(tmp_path, monkeypa
     assert len(list((files.user_dir / "worlds").glob("*.apworld"))) == 4
 
 
+class _Lobby:
+    """Stands in for LobbyClient, with a room whose used and whole sets of apworlds are these."""
+
+    def __init__(self, used, everything):
+        self._used, self._all = used, everything
+        self.downloads = []
+
+    def _apworlds(self, kind, dest, apworlds):
+        self.downloads.append(kind)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return _zip(dest, {f"custom_worlds/{a.name}": a.read_bytes() for a in apworlds})
+
+    def download_yamls(self, room_id, dest, progress=None):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return _zip(dest, {"a.yaml": "name: A\ngame: Hidden Game\n"})
+
+    def download_used_apworlds(self, room_id, dest, progress=None):
+        return self._apworlds("used", dest, self._used)
+
+    def download_all_apworlds(self, room_id, dest, progress=None):
+        return self._apworlds("all", dest, self._all)
+
+
+def test_only_the_used_apworlds_are_downloaded_when_they_are_enough(tmp_path, monkeypatch):
+    stage, room, loads = _missed_room(tmp_path, monkeypatch)
+    lobby = _Lobby(used=room.apworlds[:1], everything=room.apworlds)
+    files = pipeline.fetch_room(lobby, "room", tmp_path / "run")
+    asked = []
+
+    prepared = pipeline.prepare_generation(stage, files, None, None, on_fetch_all=asked.append)
+
+    assert prepared.missing_games == set()
+    assert lobby.downloads == ["used"]
+    assert asked == []
+
+
+@pytest.mark.parametrize("used, needs_other, installed", [
+    # The lobby's index names the game differently, so it isn't among the used ones
+    (slice(0, 0), False, ["hidden.apworld"]),
+    # The game's apworld only loads alongside one that no YAML uses
+    (slice(0, 1), True, ["hidden.apworld", "w0.apworld", "w1.apworld", "w2.apworld"]),
+])
+def test_every_apworld_is_downloaded_when_a_game_has_no_world(tmp_path, monkeypatch, used, needs_other, installed):
+    stage, room, loads = _missed_room(tmp_path, monkeypatch, needs_other=needs_other)
+    lobby = _Lobby(used=room.apworlds[used], everything=room.apworlds)
+    files = pipeline.fetch_room(lobby, "room", tmp_path / "run")
+    asked = []
+
+    prepared = pipeline.prepare_generation(stage, files, None, None, on_fetch_all=asked.append)
+
+    assert prepared.missing_games == set()
+    assert lobby.downloads == ["used", "all"]
+    assert asked == [{"Hidden Game"}]
+    assert sorted(p.name for p in (files.user_dir / "worlds").glob("*.apworld")) == installed
+
+
+def test_a_game_in_none_of_the_rooms_apworlds_is_looked_for_once(tmp_path, monkeypatch):
+    stage, room, loads = _missed_room(tmp_path, monkeypatch)
+    lobby = _Lobby(used=[], everything=room.apworlds[1:])
+    files = pipeline.fetch_room(lobby, "room", tmp_path / "run")
+
+    prepared = pipeline.prepare_generation(stage, files, None, None)
+
+    assert prepared.missing_games == {"Hidden Game"}
+    assert lobby.downloads == ["used", "all"]
+
+
 def test_list_games_reports_options_ranges_and_apworlds(tmp_path):
     """Runs the real list_games script against stand-ins for Archipelago's Options and worlds."""
     stage = tmp_path / "stage"

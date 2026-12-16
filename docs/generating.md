@@ -15,7 +15,7 @@ cap
    - Asks how many generations to run in parallel (see [Several generations at once](#several-generations-at-once)).
    - Shows the settings it will generate with: progression balancing, the spoiler level, the option limits, the patches, and the seed. Answer yes to "Change any of these?" to change them for this run. The command line flags (`--no-progression-balancing`, `--spoiler N`, `--no-limits`, `--no-patches`, `--seed N`) set what it starts from.
 5. **Archipelago:** clones that branch into its own checkout the first time, or updates its checkout to the newest commit, and installs its dependencies into a Python env (see [Several runs at once](#several-runs-at-once)).
-6. **Download:** downloads the room's YAMLs and apworlds from the lobby. With zips, they were unpacked at step 2 instead.
+6. **Download:** downloads the room's YAMLs and the apworlds they use from the lobby. With zips, they were unpacked at step 2 instead.
 7. **Generate:**
    - Puts the apworlds the room's games need in the run's own Archipelago folder, applies the [patches](patches.md) for them, writes the [meta file](meta-and-limits.md), and applies the [option limits](meta-and-limits.md#option-limits) while generating.
    - Checks the ROMs the room's games need (see [ROMs](#roms)), and asks for any it can't find.
@@ -27,7 +27,7 @@ cap
 Instead of a room, `cap` can generate from the two zips on a lobby room's pages, so you don't need to log in. Someone who can see the room downloads them:
 
 - **YAMLs:** on the room's page, **Download all YAMLs**.
-- **apworlds:** on the room's apworlds page, **Download all apworlds**. A room with only Archipelago's own games doesn't need this one.
+- **apworlds:** on the room's apworlds page, **Download all apworlds**. **Download used apworlds** is smaller and nearly always enough, but `cap` can't get the rest from the lobby if a game turns out to need them. A room with only Archipelago's own games doesn't need this one.
 
 In the wizard, pick "Zips downloaded from a lobby room" at the Room step and give the paths. On the command line:
 
@@ -111,9 +111,10 @@ Older versions of `cap` kept one checkout in `~/.local/share/community-ap-tools/
 `cap` downloads the room from the lobby, then runs Archipelago's `Generate.py` on it with these:
 
 - **YAMLs:** every YAML in the room, from `/room/<id>/yamls`.
-- **apworlds:** the ones the room's manifest resolves to, from `/room/<id>/worlds/download_all`. That's usually the whole index, so only the apworlds for the room's games go in the run's Archipelago folder: loading all of them makes each generation about 4 times slower and heavier on memory.
+- **apworlds:** the ones for the games the room's YAMLs can roll, from `/room/<id>/worlds/download_used`. Only the apworlds for the room's games go in the run's Archipelago folder, also when generating from a zip of all of them: loading the whole index makes each generation about 4 times slower and heavier on memory.
   - An apworld's game comes from its `archipelago.json`, a Manual world's `data/game.json`, or the `game = "..."` lines in its code. Ones that don't show it are installed anyway.
-  - If a room game still has no world, every apworld is loaded once to find which one holds it, and only the ones holding room games are kept.
+  - If a room game still has no world, every downloaded apworld is loaded once to find which one holds it, and only the ones holding room games are kept.
+  - If that doesn't find it either, `cap` downloads every apworld the room enables, from `/room/<id>/worlds/download_all`, and looks again. Zips have no such second try.
   - Worlds already in the branch aren't in that zip, so the branch's own copy is used.
 - **[Patches](patches.md):** the community's fixes for the room's apworlds, each for particular versions. One that can't be applied is left out with a warning.
 - **[Meta file](meta-and-limits.md):** only the sections for the room's games are kept. `Generate.py` stops on a section for a game that isn't installed, and warns about every other game's section for every YAML. Options a world doesn't have are left out too, with a warning.
