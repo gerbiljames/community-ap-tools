@@ -12,6 +12,11 @@ from authlib.oauth2.rfc7009 import prepare_revoke_token_request
 
 from .auth import CLIENT_ID, lobby_http, oauth_error
 
+# Long enough for the lobby to list every broken world of a room, while a whole error page from
+# something in front of the lobby is still cut short
+MAX_ERROR_LENGTH = 4000
+
+
 class LobbyError(Exception):
     pass
 
@@ -78,7 +83,7 @@ class LobbyClient:
         if response.is_error:
             # A streamed response has to be read before its text can be
             response.read()
-            detail = response.text.strip()[:300]
+            detail = response.text.strip()[:MAX_ERROR_LENGTH]
             if response.status_code == 403:
                 raise Forbidden(f"The lobby refused {path}: {detail or 'your account is not allowed to do that'}")
             raise LobbyError(f"The lobby answered {response.status_code} for {path}: {detail}")

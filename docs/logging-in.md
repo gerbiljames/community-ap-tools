@@ -11,5 +11,3 @@ The token can only read: `cap` can see the rooms, YAMLs and apworlds you can see
 
 - `cap logout` revokes it on the lobby (RFC 7009) and deletes it here. Logging in again also logs out the login it replaces.
 - The lobby's **Tool logins** page (`/auth/tokens`, in the menu) lists your tools' logins and can log any of them out, for example one on a computer you no longer have.
-
-This needs a lobby with these routes (the `cli-login` branch of Archipelago-lobby).

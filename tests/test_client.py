@@ -134,6 +134,15 @@ def test_download_error_is_a_lobby_error_not_a_crash(tmp_path, status):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_every_broken_world_of_a_room_is_listed(tmp_path):
+    reason = "\n".join(f"World {n} has no version 1.2.{n} in the index" for n in range(50))
+    transport = httpx.MockTransport(lambda request: _streaming(409, reason.encode()))
+    with LobbyClient(LOBBY, "t", transport=transport) as client:
+        with pytest.raises(LobbyError) as e:
+            client.download_apworlds(ROOM, tmp_path / "apworlds.zip")
+    assert reason in str(e.value)
+
+
 def test_refusal_of_a_download_gives_the_lobbys_reason(tmp_path):
     transport = httpx.MockTransport(lambda request: _streaming(403, b"Your account isn't allowed to do that"))
     with LobbyClient(LOBBY, "t", transport=transport) as client:
