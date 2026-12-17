@@ -8,7 +8,7 @@ cap
 
 1. **Tools:** checks that git and uv are installed.
 2. **Room:** asks whether to generate from a lobby room or from zips (see [Without logging in](#without-logging-in)). For a room, asks for its URL, copied from your browser on the room's page. The URL says which lobby the room is on, so there's no lobby question. Once a lobby has been used, the room's ID alone works too.
-3. **Log in:** if you aren't logged in to that lobby, logs you in with Discord in your browser. Zips need no login.
+3. **Log in:** if you aren't logged in to that lobby, logs you in through your browser. Zips need no login.
 4. **Check:**
    - Asks which branch of Archipelago to generate with, from the saved repository: `gerbiljames/Archipelago-Crystal` unless you changed it (see [Lobby, repository and branch](#lobby-repository-and-branch)). It defaults to `community-ap`, and branch names complete as you type. `cap` names the repository wherever it shows the branch.
    - Shows the room's games and YAML count, and warns about anything odd, such as the room being on a different AP version than the branch. Then it asks you to confirm.

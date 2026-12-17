@@ -3,7 +3,7 @@
 The lobby only does Discord login in a browser, so `cap login` uses the browser flow other command line tools use: OAuth 2.0 for native apps (RFC 8252) with PKCE, done with [Authlib](https://authlib.org):
 
 1. `cap` listens on `127.0.0.1` and opens the lobby's `/auth/tool/authorize` page.
-2. You log in with Discord there if you aren't already. The page names the login ("cap on <your computer>") and you confirm.
+2. You log in to the lobby there if you aren't already. The page names the login ("cap on <your computer>") and you confirm.
 3. The lobby sends your browser back to `cap` with a one-time code, valid for two minutes.
 4. `cap` exchanges the code for a token, with a secret that never went through the browser, and keeps the token in `credentials.json`.
 

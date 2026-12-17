@@ -1,8 +1,8 @@
-"""Logging in to a lobby with Discord, through the user's browser.
+"""Logging in to a lobby, through the user's browser.
 
 This is OAuth 2.0's authorization code grant as native apps use it (RFC 8252), with PKCE (RFC
 7636), done with Authlib. `cap` listens on 127.0.0.1 and opens the lobby's `/auth/tool/authorize`
-page. After the user logs in with Discord and allows the login, the lobby sends the browser back to
+page. After the user logs in to the lobby and allows the login, the lobby sends the browser back to
 `http://127.0.0.1:<port>/callback` with a one-time code, which `cap` exchanges at
 `/auth/tool/token` for an access token. `cap` sends the token as `Authorization: Bearer`.
 

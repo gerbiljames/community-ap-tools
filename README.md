@@ -24,12 +24,12 @@ uv tool upgrade community-ap-tools
 cap
 ```
 
-`cap` walks you through it: paste the room's URL and log in with Discord in your browser (or give the zips from the room's page instead), pick a branch and how many generations to run, change the generation settings if you want to, and it does the rest. Each question has a default, so pressing Enter all the way through generates the room the usual way. Each generation's output zip, with the spoiler inside, goes in the room's folder in `cap`'s data folder ([where things go](docs/files.md)).
+`cap` walks you through it: paste the room's URL and log in to the lobby in your browser (or give the zips from the room's page instead), pick a branch and how many generations to run, change the generation settings if you want to, and it does the rest. Each question has a default, so pressing Enter all the way through generates the room the usual way. Each generation's output zip, with the spoiler inside, goes in the room's folder in `cap`'s data folder ([where things go](docs/files.md)).
 
 The same steps are available one at a time, for scripts:
 
 ```sh
-cap login <room URL or lobby URL>           # log in with Discord, through the browser
+cap login <room URL or lobby URL>           # log in to the lobby, through the browser
 cap gen stage                               # clone or update Archipelago, install its dependencies
 cap gen fetch <room URL or ID>              # download the room's YAMLs and the apworlds they use
 cap gen run <room URL or ID>                # all of the above, then generate

@@ -61,7 +61,7 @@ def login_interactive(lobby_url: str, credentials: Credentials) -> str:
     flow = LoginFlow(lobby_url)
     opened = flow.start()
     if opened:
-        ui.info("Opened your browser on the lobby. Log in with Discord there, then confirm.")
+        ui.info("Opened your browser on the lobby. Log in there, then confirm.")
     else:
         ui.warn("Couldn't open a browser. Open this link to log in:")
     ui.console.print(Text("  ") + Text(flow.url, style=Style(link=flow.url)), soft_wrap=True)
@@ -163,7 +163,7 @@ def _pick_room(config: Config) -> RoomRef | LocalRoom:
     Or instead of a room, the zips from its page, which need no login."""
     ui.step(2, STEPS, "Room")
     source = _ask(questionary.select("Generate from:", choices=[
-        questionary.Choice("A lobby room (log in with Discord)", value="lobby"),
+        questionary.Choice("A lobby room (needs a login)", value="lobby"),
         questionary.Choice("Zips downloaded from a lobby room (no login)", value="zips"),
     ]))
     if source == "zips":
@@ -213,7 +213,7 @@ def _login(lobby_url: str, credentials: Credentials) -> LobbyClient:
             client.close()
             ui.warn("Your lobby login expired.")
 
-    if not _ask(questionary.confirm("Log in with Discord now?", default=True)):
+    if not _ask(questionary.confirm("Log in to the lobby now?", default=True)):
         raise Cancelled("A login is needed to download the room's YAMLs.")
     token = login_interactive(lobby_url, credentials)
     return LobbyClient(lobby_url, token)

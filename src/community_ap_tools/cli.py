@@ -29,7 +29,7 @@ def app(ctx: click.Context) -> None:
 @click.argument("url", required=False)
 @click.option("--lobby-url", "lobby_option", metavar="URL", help="Same as URL.")
 def login(url: str | None, lobby_option: str | None) -> None:
-    """Log in to a lobby with Discord, through your browser.
+    """Log in to a lobby, through your browser.
 
     URL is the lobby, or any page on it such as a room's. Without it, logs in to the last lobby used.
     """
