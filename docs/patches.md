@@ -50,6 +50,5 @@ cap gen run --yamls Y.zip --apworlds A.zip --patches patches
 
 ## What belongs here
 
-- **A patch should change how a world generates, not what it generates.** Players still use the apworld without the patch.
 - **Patches are code that runs on the computer of everyone who uses `cap`,** as soon as they're on `main`, so review one as you would a change to `cap`.
 - **Send the fix to the game's own repository too,** so the patch can go once a version with the fix is out.

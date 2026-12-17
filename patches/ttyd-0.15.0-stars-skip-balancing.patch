@@ -1,0 +1,14 @@
+diff --git a/ttyd/__init__.py b/ttyd/__init__.py
+--- a/ttyd/__init__.py
++++ b/ttyd/__init__.py
+@@ -673,6 +673,10 @@
+         # Goombella used to be downgraded to useful without tattlesanity, but the
+         # Goom Goom trouble rule requires her unconditionally now.
+         progression = item.progression
++        # Crystal Stars are goal items, so progression balancing shouldn't pull them earlier. Set here and
++        # not in items.json, as Rom.py compares the classification there with plain progression.
++        if item.item_name in stars.values():
++            progression = ItemClassification.progression_skip_balancing
+         return TTYDItem(item.item_name, progression, item.id, self.player)
+ 
+     def lock_item(self, location: str, item_name: str):

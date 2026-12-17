@@ -6,3 +6,7 @@ Skyward Sword:
     versions: ["0.5.6"]
     file: skyward-sword-0.5.6-pr57.patch
     source: https://github.com/Battlecats59/SSArchipelago/pull/57
+"Paper Mario: The Thousand-Year Door":
+  - name: keep progression balancing from moving crystal stars
+    versions: ["0.15.0"]
+    file: ttyd-0.15.0-stars-skip-balancing.patch
