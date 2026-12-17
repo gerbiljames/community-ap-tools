@@ -4,3 +4,8 @@
 Jigsaw:
   number_of_pieces:
     max: 500
+Trombone Champ:
+  # 0, which makes the goal one chosen track, becomes 35 too
+  goal:
+    min: 35
+    max: 45
