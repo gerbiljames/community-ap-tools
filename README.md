@@ -12,7 +12,11 @@ You need [uv](https://docs.astral.sh/uv/) and git.
 uv tool install git+https://github.com/gerbiljames/community-ap-tools
 ```
 
-To update, run the same command with `--reinstall`.
+To update:
+
+```sh
+uv tool upgrade community-ap-tools
+```
 
 ## Generate a room
 
