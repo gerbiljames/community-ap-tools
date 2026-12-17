@@ -513,6 +513,94 @@ def test_sigterm_to_cap_stops_the_generations(fake_stage, tmp_path):
     assert _pids_gone(pids)
 
 
+# Runs a batch in the live view, as `cap` does, for a test to press keys in its terminal
+LIVE_SCRIPT = """
+import sys
+from pathlib import Path
+from community_ap_tools.generate import view
+from community_ap_tools.generate.parallel import new_batch, run_batch
+view.LiveView.CONFIRM_SECONDS = float(sys.argv[3])
+batch = new_batch(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[2]).parent / "batches", 1, seed=99)
+try:
+    with view.LiveView() as on_update:
+        run_batch(batch, on_update)
+except KeyboardInterrupt:
+    print("INTERRUPTED " + batch.generations[0].status.value, flush=True)
+    sys.exit(130)
+"""
+
+
+class _LiveBatch:
+    """LIVE_SCRIPT in a terminal of its own, where Ctrl-C is the key and not just a signal."""
+
+    def __init__(self, stage, players, tmp_path, confirm_seconds):
+        import pty
+
+        script = tmp_path / "live.py"
+        script.write_text(LIVE_SCRIPT)
+        self.output = ""
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.environ.update(TERM="xterm", COLUMNS="140", LINES="40")
+            os.execv(sys.executable, [sys.executable, str(script), str(stage), str(players), str(confirm_seconds)])
+
+    def press_ctrl_c(self):
+        self.output = ""
+        os.write(self.fd, b"\x03")
+
+    def read_until(self, text, timeout=15.0):
+        """Whether the terminal shows this text in time, or before the script ends."""
+        import select
+
+        end = time.monotonic() + timeout
+        while text not in self.output and time.monotonic() < end:
+            if select.select([self.fd], [], [], 0.1)[0]:
+                try:
+                    data = os.read(self.fd, 65536)
+                except OSError:  # The script ended
+                    break
+                if not data:
+                    break
+                self.output += data.decode("utf-8", "ignore")
+        return text in self.output
+
+    def close(self):
+        import signal
+
+        try:
+            if "INTERRUPTED" not in self.output:  # Otherwise it's exiting by itself
+                os.kill(self.pid, signal.SIGTERM)
+                self.read_until("INTERRUPTED")
+            return os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        finally:
+            os.close(self.fd)
+
+
+def test_quitting_the_live_view_takes_two_ctrl_cs(fake_stage, tmp_path):
+    live = _LiveBatch(*fake_stage, tmp_path, confirm_seconds=10)
+    try:
+        assert live.read_until("Generating with seed 99"), live.output
+        live.press_ctrl_c()
+        assert live.read_until("Press Ctrl-C again"), live.output
+        assert not live.read_until("INTERRUPTED", timeout=1.5)
+        live.press_ctrl_c()
+        assert live.read_until("INTERRUPTED cancelled"), live.output
+    finally:
+        assert live.close() == 130
+
+
+def test_a_ctrl_c_long_after_the_first_asks_again(fake_stage, tmp_path):
+    live = _LiveBatch(*fake_stage, tmp_path, confirm_seconds=1)
+    try:
+        assert live.read_until("Generating with seed 99"), live.output
+        for _ in range(2):
+            live.press_ctrl_c()
+            assert live.read_until("Press Ctrl-C again"), live.output
+            assert not live.read_until("INTERRUPTED", timeout=1.5)
+    finally:
+        assert live.close() == 130  # SIGTERM still stops it straight away
+
+
 def test_a_leftover_child_doesnt_hold_up_the_batch(fake_stage, tmp_path):
     stage, players = fake_stage
     (stage / "Generate.py").write_text(

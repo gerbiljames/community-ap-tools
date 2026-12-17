@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import signal
+import threading
 import time
 from types import TracebackType
-from typing import Callable
+from typing import Any, Callable
 
 from rich.console import Group, RenderableType
 from rich.live import Live
@@ -136,10 +138,15 @@ def stop_footer(prompt: str, message: str | None) -> Text:
     if prompt:
         line = Text("Stop generation ", style="bold yellow") + Text(prompt, style="bold") + Text("▌", style="blink")
         return line + Text("   Enter to stop it · Esc to cancel", style="dim")
-    line = Text(" To stop one generation, type its number and press Enter · Ctrl-C stops them all", style="dim")
+    line = Text(" To stop one generation, type its number and press Enter · Ctrl-C twice stops them all", style="dim")
     if message:
         line = Text(f" {message}", style="yellow") + Text("   ·") + line
     return line
+
+
+def confirm_footer() -> Text:
+    """The line under the live view after a first Ctrl-C."""
+    return Text(" Press Ctrl-C again to stop every generation and quit", style="bold yellow")
 
 
 def stop_requested_generations(batch: Batch, numbers: list[int]) -> str | None:
@@ -160,9 +167,12 @@ def stop_requested_generations(batch: Batch, numbers: list[int]) -> str | None:
 class LiveView:
     """Shows the batch live in a terminal, or prints changes as lines when there's no terminal.
 
-    In a terminal, typing a generation's number and Enter stops just that generation."""
+    In a terminal, typing a generation's number and Enter stops just that generation, and stopping
+    them all takes a second Ctrl-C, so that a stray one doesn't lose hours of generating. Without a
+    terminal there's nobody to ask, so the first SIGINT stops them."""
 
     MESSAGE_SECONDS = 5.0
+    CONFIRM_SECONDS = 5.0  # How long after a Ctrl-C another one counts as the second
 
     def __init__(self, print_every: float = 30.0):
         self._live: Live | None = None
@@ -173,6 +183,9 @@ class LiveView:
         self._keys: KeyReader | None = None
         self._body: RenderableType = Text("Starting…", style="dim")
         self._message: tuple[str, float] | None = None
+        self._interrupted: float | None = None
+        """When Ctrl-C was pressed, until it's pressed again"""
+        self._old_sigint: Any = None
 
     def __enter__(self) -> Callable[[Batch], None]:
         if ui.console.is_terminal:
@@ -182,6 +195,8 @@ class LiveView:
                         get_renderable=self._renderable)
             live.__enter__()
             self._live = live
+            if threading.current_thread() is threading.main_thread():
+                self._old_sigint = signal.signal(signal.SIGINT, self._on_sigint)
         return self.update
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
@@ -192,8 +207,24 @@ class LiveView:
         finally:
             if self._keys:
                 self._keys.__exit__(exc_type, exc, tb)
+            if self._old_sigint is not None:
+                signal.signal(signal.SIGINT, self._old_sigint)
+                self._old_sigint = None
+
+    def _on_sigint(self, _signum: int, _frame: object) -> None:
+        if self._confirming():
+            self._interrupted = None
+            raise KeyboardInterrupt
+        # The next redraw shows confirm_footer(). Drawing it here could interrupt a redraw halfway
+        self._interrupted = time.monotonic()
+
+    def _confirming(self) -> bool:
+        interrupted = self._interrupted
+        return interrupted is not None and time.monotonic() - interrupted < self.CONFIRM_SECONDS
 
     def _renderable(self) -> RenderableType:
+        if self._confirming():
+            return Group(self._body, confirm_footer())
         if not (self._keys and self._keys.active):
             return self._body
         message = None

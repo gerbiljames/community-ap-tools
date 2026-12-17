@@ -57,14 +57,14 @@ When they finish, a summary shows each generation's result, time, peak memory, a
 Each run goes in its own folder, `runs/<room id>/generations/<date-time>/`, with this inside:
 
 - `gen-N/`: each generation's output zip and `generate.log`
-- `generations.json`: the record of the run, with the checkout and commit it generated with, and each generation's result, seed, time, peak memory and CPU. It's written even if the run is stopped with Ctrl-C.
+- `generations.json`: the record of the run, with the checkout and commit it generated with, and each generation's result, seed, time, peak memory and CPU. It's written even if the run is stopped early.
 - `Players/`: the YAMLs and the meta file it generated with
 - `limits.json`: the option limits it applied, if any did
 - `archipelago/`: Archipelago's folder for the run, with the apworlds it loaded in `worlds/` (patched, if any were), its `host.yaml`, and Archipelago's own logs
 
 So the folder has what's needed to generate the same seed again. The room's zips and the apworlds it didn't use are deleted when the run ends. A run that stops before generating, say on a missing ROM, leaves no folder.
 
-To stop one generation while the others carry on, type its number and press Enter (Backspace and Esc correct a typo). It gets 5 seconds to exit before it's killed, and shows as cancelled. Ctrl-C stops every generation. Either way, any processes a generation started are stopped with it. `cap gen run` exits with 0 if at least one generation succeeded.
+To stop one generation while the others carry on, type its number and press Enter (Backspace and Esc correct a typo). It gets 5 seconds to exit before it's killed, and shows as cancelled. Pressing Ctrl-C twice within 5 seconds stops every generation and quits; a third Ctrl-C kills any still exiting. When `cap`'s output isn't a terminal, such as in a script, one Ctrl-C is enough. Either way, any processes a generation started are stopped with it. `cap gen run` exits with 0 if at least one generation succeeded.
 
 ## ROMs
 
