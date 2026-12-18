@@ -9,3 +9,6 @@ Trombone Champ:
   goal:
     min: 35
     max: 45
+Unfair Flips:
+  death_link_min_streak:
+    min: 5
