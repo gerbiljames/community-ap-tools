@@ -330,6 +330,12 @@ def test_extract_renames_names_that_differ_only_in_case_and_skips_drive_names(tm
     assert names == ["Player.yaml", "player (2).yaml"]
 
 
+def test_extract_replaces_control_characters_and_keeps_the_player_order(tmp_path):
+    zip_path = _zip(tmp_path / "yamls.zip", {"1st.yaml": "a", "\tTabby.yaml": "b", "Alice.yaml": "c"})
+    names = [p.name for p in pipeline._extract_flat(zip_path, tmp_path / "out", ".yaml")]
+    assert names == [" Tabby.yaml", "1st.yaml", "Alice.yaml"]
+
+
 def test_requirements_that_didnt_install_stop_the_stage(tmp_path, monkeypatch):
     stage_dir = tmp_path / "stage"
     python = stage.venv_python(stage_dir)

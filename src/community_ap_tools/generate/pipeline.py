@@ -82,7 +82,9 @@ def _safe_name(member: str) -> str | None:
     # Backslashes and colons could make a path on Windows (a folder, or a drive like C:)
     if not name or name in (".", "..") or "\\" in name or ":" in name:
         return None
-    return name
+    # Windows doesn't allow control characters, such as tabs, in file names. A space rather than "_"
+    # because it sorts as early as they do: Archipelago numbers the players in file name order
+    return re.sub(r"[\x00-\x1f]", " ", name)
 
 
 def _extract_flat(zip_path: Path, dest: Path, suffix: str, prefix: str = "") -> list[Path]:
