@@ -91,6 +91,7 @@ Ship of Harkinian:
   goal_chapter_locations_mode: removed
   episode_unlock_requirement: open
   enable_bonus_locations: false
+  expect_2_1_torpedo_gathering: false
 The Wind Waker:
   progression_long_sidequests: false
   progression_spoils_trading: false
