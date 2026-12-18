@@ -1,0 +1,12 @@
+diff --git a/tloz_oos/generation/create_items.py b/tloz_oos/generation/create_items.py
+--- a/tloz_oos/generation/create_items.py
++++ b/tloz_oos/generation/create_items.py
+@@ -92,7 +92,7 @@
+     ):
+         classification = ItemClassification.filler
+ 
+-    return Item(name, classification, ap_code, world.player)
++    return Item(str(name), classification, ap_code, world.player)
+ 
+ 
+ def create_items(world: OracleOfSeasonsWorld) -> None:

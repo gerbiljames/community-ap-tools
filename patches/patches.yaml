@@ -6,6 +6,13 @@ Skyward Sword:
     versions: ["0.5.6"]
     file: skyward-sword-0.5.6-pr57.patch
     source: https://github.com/Battlecats59/SSArchipelago/pull/57
+  - name: write other games' enum item and region names to the patch file
+    versions: ["0.5.6"]
+    file: skyward-sword-0.5.6-str-subclasses.patch
+The Legend of Zelda - Oracle of Seasons:
+  - name: give items plain string names
+    versions: ["26.2.3"]
+    file: oracle-of-seasons-26.2.3-plain-item-names.patch
 "Paper Mario: The Thousand-Year Door":
   - name: keep progression balancing from moving crystal stars
     versions: ["0.15.0"]
