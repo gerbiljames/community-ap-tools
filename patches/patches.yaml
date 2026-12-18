@@ -10,3 +10,7 @@ Skyward Sword:
   - name: keep progression balancing from moving crystal stars
     versions: ["0.15.0"]
     file: ttyd-0.15.0-stars-skip-balancing.patch
+DinoBones Tidy Up the Museum:
+  - name: place all local filler when plando has used some of its locations
+    versions: ["0.1.0"]
+    file: dinobones-0.1.0-prefilled-locations.patch

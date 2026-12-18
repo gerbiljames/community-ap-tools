@@ -1,0 +1,24 @@
+diff --git a/dinobones_tidy_up_the_museum/__init__.py b/dinobones_tidy_up_the_museum/__init__.py
+--- a/dinobones_tidy_up_the_museum/__init__.py
++++ b/dinobones_tidy_up_the_museum/__init__.py
+@@ -61,6 +61,8 @@ class DinoBonesTidyUptheMuseum(World):
+ 	def pre_fill(self):
+ 		player = self.player
+ 		options = self.options
++		# Item plando runs before pre_fill, so some of these can be filled already
++		self.local_fill_loc = [loc for loc in self.local_fill_loc if loc.item is None]
+ 		self.random.shuffle(self.local_fill_loc)
+ 		for _ in range(self.local_location_count):
+ 		    if len(self.local_fill_loc) == 0:
+@@ -68,10 +70,7 @@ class DinoBonesTidyUptheMuseum(World):
+ 		            "ㄟ( ▔, ▔ )ㄏ blame other games for touching my speget (aka. other worlds are stealing DinoBones Tidy Up the Museum's prefill locations)\nbug the developers of the other worlds because they shouldn't be interfering with other worlds like this")
+ 		    
+ 		    location = self.local_fill_loc.pop()
+-		    try:
+-		        location.place_locked_item(self.create_item(self.get_filler_item_name()))
+-		    except:
+-		        pass
++		    location.place_locked_item(self.create_item(self.get_filler_item_name()))
+ 
+ 	def fill_slot_data(self):
+ 		characters = [char for char in f"{self.multiworld.seed}{self.player_name}"]
