@@ -105,6 +105,27 @@ def test_a_patch_for_this_version_is_applied(room, code):
     assert [p.name for p in room.worlds.iterdir()] == ["game.apworld"]
 
 
+def test_the_apworld_is_closed_before_its_replaced(room, monkeypatch):
+    opened = []
+    replace = patches.os.replace
+
+    class TrackedZipFile(zipfile.ZipFile):
+        def __init__(self, file, *args, **kwargs):
+            super().__init__(file, *args, **kwargs)
+            opened.append(self)
+
+    def windows_replace(src, dst):
+        if any(z.fp is not None and z.filename == str(dst) for z in opened):
+            raise PermissionError(13, "Access is denied", str(dst))
+        replace(src, dst)
+
+    monkeypatch.setattr(patches.zipfile, "ZipFile", TrackedZipFile)
+    monkeypatch.setattr(patches.os, "replace", windows_replace)
+    result = room.apply()
+    assert result.warnings == []
+    assert _read(room.installed) == PATCHED
+
+
 def test_a_patch_can_name_the_file_instead_of_a_version(room):
     room.make(version=None)
     digest = hashlib.sha256(room.original.read_bytes()).hexdigest()

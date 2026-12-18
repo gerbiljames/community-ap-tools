@@ -293,17 +293,18 @@ def _apply(apworld: Path, diff: bytes) -> None:
                     compile(content, name, "exec", dont_inherit=True)
                 except (SyntaxError, ValueError) as e:
                     raise PatchError(f"{name} isn't valid Python once patched: {e}") from e
-        _rewrite(apworld, z, changed)
+    _rewrite(apworld, changed)
 
 
-def _rewrite(apworld: Path, z: zipfile.ZipFile, changed: dict[str, bytes | None]) -> None:
+def _rewrite(apworld: Path, changed: dict[str, bytes | None]) -> None:
     """Replaces the apworld with one with the `changed` files, None for a deleted one. It's a new
     file rather than the same one edited: the old one is also the room's own copy."""
     # Compiled copies of changed files, which Python could load instead of them
     stale = {name + "c" for name in changed if name.endswith(".py")}
     fd, tmp = tempfile.mkstemp(dir=apworld.parent, prefix=f".{apworld.name}-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "wb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as out:
+        with os.fdopen(fd, "wb") as f, zipfile.ZipFile(apworld) as z, \
+                zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as out:
             for info in z.infolist():
                 if info.filename not in changed and info.filename not in stale:
                     out.writestr(info, z.read(info))
@@ -311,6 +312,7 @@ def _rewrite(apworld: Path, z: zipfile.ZipFile, changed: dict[str, bytes | None]
                 if content is not None:
                     out.writestr(name, content)
         shutil.copymode(apworld, tmp)
+        # Windows refuses this while the apworld is open
         os.replace(tmp, apworld)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
