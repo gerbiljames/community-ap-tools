@@ -87,6 +87,16 @@ Ship of Harkinian:
   greg_hint: 'false' 
   ocarina_of_time_hint: 'false'
   saria_hint: 'false' # Magic Meter
+  shuffle_freestanding_items: false
+  shuffle_crates: false
+  shuffle_trees: false
+  shuffle_100_gs_reward: false
+  shuffle_fountain_fairies: false
+  shuffle_stone_fairies: false
+  shuffle_bean_fairies: false
+  shuffle_song_fairies: false
+  shuffle_grass: false
+  shuffle_cows: false 
 "Lego Star Wars: The Complete Saga":
   goal_chapter_locations_mode: removed
   episode_unlock_requirement: open
