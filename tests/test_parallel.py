@@ -1,13 +1,15 @@
 import json
 import os
+import signal
 import sys
 import time
+from types import SimpleNamespace
 
 import psutil
 import pytest
 from rich.console import Console
 
-from community_ap_tools.generate import view
+from community_ap_tools.generate import parallel, view
 from community_ap_tools.generate.parallel import Status, new_batch, run_batch
 from community_ap_tools.generate.stage import venv_python
 
@@ -412,6 +414,50 @@ def test_a_generation_that_ignores_sigterm_is_killed(fake_stage, tmp_path, monke
     run_batch(batch, on_update)
     assert time.monotonic() - started < 10
     assert generation.status == Status.CANCELLED
+
+
+@pytest.fixture
+def like_windows(monkeypatch):
+    """Leaves out what Python doesn't have on Windows."""
+    def without(module, *names):
+        return SimpleNamespace(**{k: v for k, v in vars(module).items() if k not in names})
+
+    monkeypatch.setattr(parallel, "WINDOWS", True)
+    monkeypatch.setattr(parallel, "signal", without(signal, "SIGKILL", "SIGHUP"))
+    monkeypatch.setattr(parallel, "os", without(os, "killpg"))
+
+
+def test_generations_finish_and_stop_on_windows(fake_stage, tmp_path, like_windows):
+    stage, players = fake_stage
+    batch = new_batch(stage, players, tmp_path / "batches", 2, seed=98)
+    hanging = batch.generations[1]
+
+    def on_update(_):
+        if hanging.elapsed > 0.5 and (hanging.folder / "pids").exists():
+            hanging.request_stop()
+
+    started = time.monotonic()
+    run_batch(batch, on_update)
+    assert time.monotonic() - started < 10
+    assert [g.status for g in batch.generations] == [Status.SUCCEEDED, Status.CANCELLED]
+    assert _pids_gone([int(p) for p in (hanging.folder / "pids").read_text().split()])
+
+
+def test_a_leftover_child_is_killed_on_windows(fake_stage, tmp_path, like_windows):
+    stage, players = fake_stage
+    (stage / "Generate.py").write_text(
+        "import os, subprocess, sys, time\n"
+        "out = sys.argv[sys.argv.index('--outputpath') + 1]\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "open(os.path.join(out, 'pids'), 'w').write(str(child.pid))\n"
+        "open(os.path.join(out, 'AP_5000.zip'), 'w').close()\n"
+        "time.sleep(1.5)\n"
+    )
+    batch = new_batch(stage, players, tmp_path / "batches", 1, seed=5)
+    run_batch(batch)
+    generation = batch.generations[0]
+    assert generation.status == Status.SUCCEEDED
+    assert _pids_gone([int((generation.folder / "pids").read_text())])
 
 
 def test_stopping_a_waiting_generation_cancels_it(tmp_path):

@@ -13,6 +13,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -38,6 +39,8 @@ SAMPLE_INTERVAL = 0.5
 READER_JOIN_TIMEOUT = 2.0
 # How long a generation that was asked to stop gets to exit before it's killed
 STOP_GRACE = 5.0
+
+WINDOWS = sys.platform == "win32"
 
 _SEED_FROM_ZIP = re.compile(r"^AP_(\d+)\.zip$")
 # What Archipelago logs under -O when locations the players' accessibility settings require can't
@@ -184,6 +187,8 @@ class Generation:
             errors="replace",
             # Its own process group, so that stopping it stops anything it started too
             start_new_session=True,
+            # The same for Windows, where Ctrl-C would otherwise reach the generations as well as cap
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
         self.started = time.monotonic()
         self.status = Status.RUNNING
@@ -254,7 +259,7 @@ class Generation:
             return
         if self._proc.poll() is None:
             if self.stop_requested is not None and time.monotonic() - self.stop_requested > STOP_GRACE:
-                self._signal(signal.SIGKILL)
+                self._end(force=True)
             return
         self._finish()
 
@@ -263,7 +268,7 @@ class Generation:
         assert self._proc
         # Anything it started that's still running is stopped with it. Otherwise a leftover child
         # holding its output open would keep the reader, and so the whole batch, waiting
-        self._signal(signal.SIGKILL)
+        self._end(force=True)
         if self._reader:
             self._reader.join(READER_JOIN_TIMEOUT)
         self.ended = time.monotonic()
@@ -294,14 +299,33 @@ class Generation:
             return
         self.stop_requested = time.monotonic()
         self.tail.append("Stopped by you")
-        self._signal(signal.SIGTERM)
+        self._end()
 
-    def _signal(self, sig: signal.Signals) -> None:
-        if self._proc:
-            try:
-                os.killpg(self._proc.pid, sig)
-            except ProcessLookupError:
-                pass
+    def _end(self, force: bool = False) -> None:
+        """Asks the process and everything it started to exit, or kills them with `force`. Windows
+        has no way to ask, so there they're always killed."""
+        if not self._proc:
+            return
+        if WINDOWS:
+            self._kill_tree()
+            return
+        try:
+            os.killpg(self._proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def _kill_tree(self) -> None:
+        """Kills the process and its children one by one, for Windows, which can't signal a group.
+        Once the process has exited its children can't be looked up, so the sampled ones count too."""
+        assert self._proc
+        processes = dict(self._tracked)
+        with contextlib.suppress(psutil.Error):
+            root = processes.setdefault(self._proc.pid, psutil.Process(self._proc.pid))
+            for child in root.children(recursive=True):
+                processes.setdefault(child.pid, child)
+        for proc in processes.values():
+            with contextlib.suppress(psutil.Error):
+                proc.kill()
 
     def stop(self, grace: float = STOP_GRACE) -> None:
         """Stops the process and everything it started, waiting until it has."""
@@ -515,7 +539,7 @@ def stop_all(generations: list[Generation], grace: float = STOP_GRACE,
     """Stops these generations together and everything they started, waiting until they have.
 
     Each gets SIGTERM, then SIGKILL once `grace` has passed for all of them (or straight away on
-    another Ctrl-C). A generation that finished in the meantime keeps its result."""
+    another Ctrl-C). On Windows they're killed at once. A generation that finished in the meantime keeps its result."""
     for generation in generations:
         if generation.status == Status.WAITING:
             generation.status = Status.CANCELLED
@@ -527,7 +551,7 @@ def stop_all(generations: list[Generation], grace: float = STOP_GRACE,
         for generation in running:
             if generation.stop_requested is None:
                 generation.stop_requested = now
-            generation._signal(signal.SIGTERM)
+            generation._end()
         deadline = now + grace
         while not hurry.is_set() and time.monotonic() < deadline:
             if all(g._proc.poll() is not None for g in running if g._proc):
@@ -541,7 +565,7 @@ def stop_all(generations: list[Generation], grace: float = STOP_GRACE,
                     pass  # Showing progress must never stop the cleanup
             time.sleep(0.1)
         for generation in running:
-            generation._signal(signal.SIGKILL)
+            generation._end(force=True)
         for generation in running:
             assert generation._proc
             try:
