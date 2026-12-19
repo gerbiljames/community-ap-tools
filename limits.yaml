@@ -15,3 +15,6 @@ Unfair Flips:
 Refunct:
   required_grass_percentage:
     max: 80
+Pokepelago:
+  goal_percentage:
+    max: 80
