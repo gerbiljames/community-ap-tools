@@ -13,6 +13,10 @@ The Legend of Zelda - Oracle of Seasons:
   - name: give items plain string names
     versions: ["26.2.3"]
     file: oracle-of-seasons-26.2.3-plain-item-names.patch
+Death's Door:
+  - name: give items plain string names
+    versions: ["0.5.0"]
+    file: deaths-door-0.5.0-plain-item-names.patch
 "Paper Mario: The Thousand-Year Door":
   - name: keep progression balancing from moving crystal stars
     versions: ["0.15.0"]

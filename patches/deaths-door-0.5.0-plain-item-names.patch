@@ -1,0 +1,14 @@
+diff --git a/deaths_door/world.py b/deaths_door/world.py
+--- a/deaths_door/world.py
++++ b/deaths_door/world.py
+@@ -678,8 +678,8 @@
+             for weapon_name in [
+                 I.SWORD.value,
+                 I.ROGUE_DAGGERS.value,
+-                I.REAPERS_GREATSWORD,
+-                I.DISCARDED_UMBRELLA,
++                I.REAPERS_GREATSWORD.value,
++                I.DISCARDED_UMBRELLA.value,
+             ]:
+                 if (
+                     weapon_name in items_to_create.keys()
