@@ -21,3 +21,11 @@ DinoBones Tidy Up the Museum:
   - name: place all local filler when plando has used some of its locations
     versions: ["0.1.0"]
     file: dinobones-0.1.0-prefilled-locations.patch
+Supermarket Chaos:
+  - name: place all local filler when plando has used some of its locations
+    versions: ["0.1.0"]
+    file: supermarket-chaos-0.1.0-prefilled-locations.patch
+Wand And Order:
+  - name: place all local filler when plando has used some of its locations
+    versions: ["0.1.0"]
+    file: wand-and-order-0.1.0-prefilled-locations.patch
