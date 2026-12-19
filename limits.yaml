@@ -12,3 +12,6 @@ Trombone Champ:
 Unfair Flips:
   death_link_min_streak:
     min: 5
+Refunct:
+  required_grass_percentage:
+    max: 80
