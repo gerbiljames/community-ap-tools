@@ -101,9 +101,14 @@ Ship of Harkinian:
   enable_bonus_locations: false
   expect_2_1_torpedo_gathering: false
 The Wind Waker:
-  progression_long_sidequests: false
-  progression_spoils_trading: false
-  progression_treasure_charts: false
+  progression_long_sidequests: false # Extremely slow locations.
+  progression_spoils_trading: false # Enemy drops farming locations, some of which are extremely slow.
+  progression_treasure_charts: false # 41 locations spread across the sea, each requiring a unique item + Grappling Hook. Extremely slow overall.
+  progression_savage_labyrinth: false # 2 locations. Both slow and typically quite late into a seed.
+  progression_eye_reef_chests: false # 6 Eye reef chests spread around the sea. Typically requires backtracking due to Boomerang/Bombs (+ Wind's Requirem logically) requirements.
+  progression_big_octos_gunboats: false # 6 Octos + 2 Gunboats locations spread around the sea. Typically requires backtracking due to Bow/Bombs + Grappling Hook requirements.
+  progression_expensive_purchases: false # Removes potential rupee farming, especially for sphere 1 if minigames are enabled.
+  progression_triforce_charts: false # Triforce charts are also considered expensive purchases, so this is just here for clarity.
   swift_sail: true
   reveal_full_sea_chart: true
   skip_rematch_bosses: true
