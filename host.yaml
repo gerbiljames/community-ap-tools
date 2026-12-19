@@ -1,0 +1,7 @@
+# Archipelago host settings for Community APs. cap merges these into the default host.yaml it
+# generates with; anything not set here keeps Archipelago's default.
+server_options:
+  disable_item_cheat: true
+  hint_cost: 1
+  collect_mode: "disabled"
+  countdown_mode: "disabled"

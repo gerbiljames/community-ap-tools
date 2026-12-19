@@ -29,7 +29,7 @@ def test_a_repeated_key_is_refused():
         yaml.load("TUNIC:\n  a: 1\nTUNIC:\n  b: 1\n", UniqueKeyLoader)
 
 
-@pytest.mark.parametrize("name", ["meta.yaml", "limits.yaml", "patches/patches.yaml"])
+@pytest.mark.parametrize("name", ["meta.yaml", "host.yaml", "limits.yaml", "patches/patches.yaml"])
 def test_no_game_or_option_is_there_twice(name):
     yaml.load((REPO / name).read_text(encoding="utf-8"), UniqueKeyLoader)
 

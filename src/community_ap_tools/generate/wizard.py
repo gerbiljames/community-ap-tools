@@ -285,6 +285,7 @@ def _summary(load_room: Callable[[], RoomView], config: Config, community: Commu
         details.add_row("[dim]Branch's AP version[/]", escape(staged))
     details.add_row("[dim]Branch[/]", f"{escape(branch)} [dim]from {escape(repo_name(repo_url))}[/]")
     details.add_row("[dim]Meta file[/]", escape(resolved.meta.description))
+    details.add_row("[dim]Host settings[/]", escape(resolved.host.description))
     details.add_row("[dim]Option limits[/]", escape(resolved.limits.description) if resolved.limits else "none")
     details.add_row("[dim]Patches[/]", escape(resolved.patches.description) if resolved.patches else "none")
     ui.console.print(Panel(details, border_style="cyan", expand=False))
@@ -507,7 +508,8 @@ def _generate(staged: stage.StageInfo, files: pipeline.RoomFiles, resolved: Reso
     with ui.console.status("Loading Archipelago's worlds…"):
         prepared = pipeline.prepare_generation(
             staged.path, files, resolved.meta.path, resolved.limits_path, resolved.patches,
-            on_fetch_all=lambda missing: ui.info(escape(pipeline.describe_fetch_all(missing))))
+            on_fetch_all=lambda missing: ui.info(escape(pipeline.describe_fetch_all(missing))),
+            host_path=resolved.host.path)
     ui.ok(escape(pipeline.describe_apworlds(prepared.apworlds)))
     for warning in pipeline.preparation_warnings(prepared):
         ui.warn(escape(warning))

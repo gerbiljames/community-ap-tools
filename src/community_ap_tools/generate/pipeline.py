@@ -21,6 +21,7 @@ import yaml
 
 from ..lobby.client import LobbyClient, ProgressCallback
 from . import list_games as list_games_module
+from .host import merge_host
 from .meta import FilteredMeta, filter_meta, load_meta, write_meta
 from .limits import FittedLimits, fit_limits, load_limits, write_fitted
 from .patches import PatchResult, PatchSet, apply_patches
@@ -449,9 +450,11 @@ def _install_needed(stage: Path, user_dir: Path, apworlds: list[Path],
 
 def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_path: Path | None,
                        patches: PatchSet | None = None,
-                       on_fetch_all: Callable[[set[str]], None] | None = None) -> Preparation:
+                       on_fetch_all: Callable[[set[str]], None] | None = None,
+                       host_path: Path | None = None) -> Preparation:
     """Gets the run's folder ready to generate the room with the stage: the apworlds and host.yaml
-    in its Archipelago user folder, with the patches applied, the meta file and the option limits.
+    in its Archipelago user folder, with the patches applied and the community's host
+    settings merged in, the meta file and the option limits.
 
     `on_fetch_all` is called with the games that have no world before every apworld in the room is
     downloaded to look for them."""
@@ -481,6 +484,8 @@ def prepare_generation(stage: Path, files: RoomFiles, meta_path: Path, limits_pa
     if fitted.ranges:
         write_fitted(fitted, fitted_path)
     ensure_host_yaml(stage, user_dir)
+    if host_path:
+        merge_host(host_path, user_dir / "host.yaml")
     return Preparation(meta=filtered, apworlds=selection, limits=fitted,
                        limits_path=fitted_path if fitted.ranges else None,
                        games=wanted, missing_games=wanted - set(worlds.options), patches=patched)

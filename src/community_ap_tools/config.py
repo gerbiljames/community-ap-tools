@@ -36,7 +36,7 @@ class Config:
     stages_dir: str = field(default_factory=lambda: str(data_dir() / "stages"))
     runs_dir: str = field(default_factory=lambda: str(data_dir() / "runs"))
     rom_dir: str = field(default_factory=lambda: str(data_dir() / "roms"))
-    # Where the community's meta.yaml and limits.yaml are downloaded from
+    # Where the community's meta.yaml, host.yaml, limits.yaml and patches are downloaded from
     community_url: str = "https://raw.githubusercontent.com/gerbiljames/community-ap-tools/main/"
 
     def community_file_url(self, name: str) -> str:

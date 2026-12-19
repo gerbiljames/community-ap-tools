@@ -31,6 +31,17 @@ Jigsaw:
 
 Each option takes a `min`, a `max` or both. Limits only work with number options; to fix the value of a yes/no, choice or list option, use the meta file. While generating, the option's range is narrowed to the limit, so random values roll within it, and a YAML asking for a value outside it gets the nearest allowed value instead of failing. `cap` lists each value it changed after the run, and so do each generation's log and `generations.json`. The lobby still checks YAMLs against the worlds' own ranges, so players can still ask for more.
 
+## Host settings
+
+[`host.yaml`](../host.yaml) at the root of this repository has the Archipelago host settings for Community APs. `cap` downloads it on each run as it does the meta file, and merges it into the default `host.yaml` in the run's folder: settings it names replace the defaults, and the rest stay as they are. `--host FILE` uses another file for one run.
+
+```yaml
+server_options:
+  hint_cost: 1
+```
+
+Archipelago saves `server_options` in the generated multiworld, for the server that hosts it to use. The options `cap` passes to `Generate.py` itself, such as the spoiler level, win over the ones here.
+
 ## Checking a change
 
 CI checks every pull request and every push to `main`. To run the same check yourself, which takes a few minutes the first time:

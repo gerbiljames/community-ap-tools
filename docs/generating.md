@@ -124,4 +124,4 @@ Older versions of `cap` kept one checkout in `~/.local/share/community-ap-tools/
   - the basic spoiler, without the playthrough, which adds time on big rooms. `--spoiler N` on `cap gen` or `cap gen run` picks another level: 0 none, 1 basic, 2 with the playthrough, 3 with paths to the items too.
   - progression balancing as each YAML sets it. `--no-progression-balancing` on `cap gen` or `cap gen run` skips it for every player, which is faster on big rooms, but progression items can end up late.
   - plando for bosses, items, connections and texts: Archipelago's default, plus items, which YAMLs in lobby rooms can use
-  - everything else from Archipelago's `host.yaml` defaults, plus the ROM paths
+  - everything else from Archipelago's `host.yaml` defaults, with the community's [host settings](meta-and-limits.md#host-settings) merged in, plus the ROM paths

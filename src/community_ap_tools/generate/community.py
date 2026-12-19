@@ -1,5 +1,5 @@
-"""Files the community keeps in the community-ap-tools repository: the meta file, the option limits
-and the patches for apworlds.
+"""Files the community keeps in the community-ap-tools repository: the meta file, the host
+settings, the option limits and the patches for apworlds.
 
 `cap` downloads each on every run, so a change to one reaches every `cap` without a new release.
 The last download is kept, for when a download fails.
@@ -124,9 +124,10 @@ def download(cache_dir: Path, name: str, url: str, check: Callable[[str, str], o
 
 @dataclass
 class ResolvedFiles:
-    """The meta file, option limits and patches a run uses."""
+    """The meta file, host settings, option limits and patches a run uses."""
 
     meta: Source
+    host: Source
     limits: Source | None
     """None when the run uses no option limits"""
     patches: PatchSet | None = None
@@ -138,7 +139,7 @@ class ResolvedFiles:
 
     @property
     def warnings(self) -> list[str]:
-        return [s.warning for s in (self.meta, self.limits, self.patches) if s and s.warning]
+        return [s.warning for s in (self.meta, self.host, self.limits, self.patches) if s and s.warning]
 
 
 @dataclass
@@ -150,15 +151,18 @@ class CommunityFiles:
     no_limits: bool = False
     patches_dir: Path | None = None
     no_patches: bool = False
+    host_path: Path | None = None
 
     def resolve(self, config: Config) -> ResolvedFiles:
         from .meta import resolve_meta
+        from .host import resolve_host
         from .limits import resolve_limits
         from .patches import resolve_patches
 
         cache = config.community_cache_dir()
         meta = resolve_meta(self.meta_path, cache, config.community_file_url("meta.yaml"))
+        host = resolve_host(self.host_path, cache, config.community_file_url("host.yaml"))
         limits = resolve_limits(self.limits_path, self.no_limits, cache,
                                   config.community_file_url("limits.yaml"))
         patches = resolve_patches(self.patches_dir, self.no_patches, cache, config.community_file_url("patches/"))
-        return ResolvedFiles(meta, limits, patches)
+        return ResolvedFiles(meta, host, limits, patches)

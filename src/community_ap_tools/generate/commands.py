@@ -131,6 +131,11 @@ _REPO_FOR_RUN = click.option(
     "--repo", help="Git URL of Archipelago to generate with this time, instead of the saved one. Not saved: "
                    "`cap gen stage --repo` changes the saved one.",
 )
+_HOST = click.option(
+    "--host", "host_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Host settings to merge into Archipelago's default host.yaml, instead of the Community AP ones, "
+         "which are downloaded.",
+)
 _NO_LIMITS = click.option("--no-limits", is_flag=True, help="Generate without the option limits.")
 
 
@@ -144,16 +149,17 @@ _NO_PATCHES = click.option("--no-patches", is_flag=True,
 
 
 def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits: bool,
-                     patches_dir: Path | None, no_patches: bool) -> CommunityFiles:
+                     patches_dir: Path | None, no_patches: bool, host_path: Path | None) -> CommunityFiles:
     if limits_path and no_limits:
         raise click.UsageError("Use --limits or --no-limits, not both.")
     if patches_dir and no_patches:
         raise click.UsageError("Use --patches or --no-patches, not both.")
-    return CommunityFiles(meta_path, limits_path, no_limits, patches_dir, no_patches)
+    return CommunityFiles(meta_path, limits_path, no_limits, patches_dir, no_patches, host_path)
 
 
 @click.group("gen", invoke_without_command=True)
 @_META
+@_HOST
 @_LIMITS
 @_NO_LIMITS
 @_PATCHES
@@ -165,12 +171,12 @@ def _community_files(meta_path: Path | None, limits_path: Path | None, no_limits
 @_SPOILER
 @_NO_BALANCING
 @click.pass_context
-def gen(ctx: click.Context, meta_path: Path | None, limits_path: Path | None, no_limits: bool,
+def gen(ctx: click.Context, meta_path: Path | None, host_path: Path | None, limits_path: Path | None, no_limits: bool,
         patches_dir: Path | None, no_patches: bool, seed: int | None, parallel: int | None, repo: str | None, branch: str | None, spoiler: int,
         no_balancing: bool) -> None:
     """Generate a lobby room. Without a subcommand, walks you through it."""
     if ctx.invoked_subcommand is None:
-        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits, patches_dir, no_patches),
+        sys.exit(run_wizard(_community_files(meta_path, limits_path, no_limits, patches_dir, no_patches, host_path),
                             seed, parallel, branch, spoiler,
                             repo, progression_balancing=not no_balancing))
 
@@ -237,6 +243,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path, user_dir: Pat
 @click.option("--seed", type=int, help="Seed to generate with. Parallel generations use the seeds after it.")
 @_PARALLEL
 @_META
+@_HOST
 @_LIMITS
 @_NO_LIMITS
 @_PATCHES
@@ -254,7 +261,7 @@ def _check_roms(staged_path: Path, games: set[str], rom_dir: Path, user_dir: Pat
               help="Folder with the ROMs games like A Link to the Past need to generate. "
                    "Defaults to the roms folder in the tool's data folder.")
 def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None, seed: int | None,
-            parallel: int | None, meta_path: Path | None,
+            parallel: int | None, meta_path: Path | None, host_path: Path | None,
             limits_path: Path | None, no_limits: bool, patches_dir: Path | None, no_patches: bool, spoiler: int, no_balancing: bool, repo: str | None,
             branch: str | None, no_stage: bool, output: Path | None, rom_dir: Path | None) -> None:
     """Update the stage, download ROOM, and generate it. ROOM is the room's URL or ID.
@@ -265,7 +272,7 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
     progress, CPU and memory. The exit code is 0 if at least one succeeded.
     """
     parallel = parallel or 1
-    asked = _community_files(meta_path, limits_path, no_limits, patches_dir, no_patches)
+    asked = _community_files(meta_path, limits_path, no_limits, patches_dir, no_patches, host_path)
     if room and yamls_zip:
         raise click.UsageError("Give a room or --yamls, not both.")
     if not room and not yamls_zip:
@@ -283,6 +290,7 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
         for warning in resolved.warnings:
             ui.warn(escape(warning))
         ui.info(f"Meta file: {escape(resolved.meta.description)}")
+        ui.info(f"Host settings: {escape(resolved.host.description)}")
         ui.info(f"Option limits: {escape(resolved.limits.description) if resolved.limits else 'none'}")
         ui.info(f"Patches: {escape(resolved.patches.description) if resolved.patches else 'none'}")
         if ref is None:
@@ -305,7 +313,8 @@ def run_cmd(room: str | None, yamls_zip: Path | None, apworlds_zip: Path | None,
 
         prepared = pipeline.prepare_generation(
             staged_path, files, resolved.meta.path, resolved.limits_path, resolved.patches,
-            on_fetch_all=lambda missing: ui.info(escape(pipeline.describe_fetch_all(missing))))
+            on_fetch_all=lambda missing: ui.info(escape(pipeline.describe_fetch_all(missing))),
+            host_path=resolved.host.path)
         ui.info(escape(pipeline.describe_apworlds(prepared.apworlds)))
         for warning in pipeline.preparation_warnings(prepared):
             ui.warn(escape(warning))
