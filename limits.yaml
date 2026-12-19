@@ -18,3 +18,10 @@ Refunct:
 Pokepelago:
   goal_percentage:
     max: 80
+Crystal Project:
+  # A minimum above the maximum level, which is 30 by default, stops the generation
+  regionsanity_starter_region_min_level:
+    max: 20
+Celeste (Open World):
+  total_strawberries:
+    max: 100
