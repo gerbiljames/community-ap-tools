@@ -1,11 +1,17 @@
 meta_description: Why do I need to put a description in the meta file?
 Pokemon Emerald:
-  progression_balancing: 50
+  triggers:
+  # Always set off, as trainersanity is fixed below: adds to a player's blacklist instead of replacing it
+  - option_category: Pokemon Emerald
+    option_name: trainersanity
+    option_result: false
+    options:
+      Pokemon Emerald:
+        +ability_blacklist: [Wonder Guard]
   trainersanity: false
   dexsanity: false
   start_hints: []
 Pokemon Crystal:
-  progression_balancing: 35
   dexsanity: 0
   dexcountsanity: 0
   kanto_trainersanity: 0
@@ -16,12 +22,18 @@ Pokemon Crystal:
   battle_tower_sanity: off
   start_hints: []
 Pokemon Red and Blue:
-  progression_balancing: 50
   trainersanity: 0
   dexsanity: 0
   start_hints: []
 Pokemon FireRed and LeafGreen:
-  progression_balancing: 50
+  triggers:
+  # Always set off, as rematchsanity is fixed below: adds to a player's blacklist instead of replacing it
+  - option_category: Pokemon FireRed and LeafGreen
+    option_name: rematchsanity
+    option_result: false
+    options:
+      Pokemon FireRed and LeafGreen:
+        +ability_blacklist: [Wonder Guard]
   kanto_trainersanity: 0
   sevii_trainersanity: 0
   rematchsanity: false
@@ -31,13 +43,11 @@ Pokemon FireRed and LeafGreen:
   shuffle_interiors: false
   decouple_entrances_warps: false
 Pokemon HeartGold and SoulSilver:
-  progression_balancing: 50
   trainersanity: 0
   trainersanity_required: []
   dexsanity: 0
   dexsanity_required: []
 Pokemon Black and White:
-  progression_balancing: 50
   dexsanity: 0
 Hades:
   fatesanity: false

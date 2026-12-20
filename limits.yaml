@@ -25,3 +25,21 @@ Crystal Project:
 Celeste (Open World):
   total_strawberries:
     max: 100
+Pokemon Emerald:
+  progression_balancing:
+    min: 50
+Pokemon Crystal:
+  progression_balancing:
+    min: 35
+Pokemon Red and Blue:
+  progression_balancing:
+    min: 50
+Pokemon FireRed and LeafGreen:
+  progression_balancing:
+    min: 50
+Pokemon HeartGold and SoulSilver:
+  progression_balancing:
+    min: 50
+Pokemon Black and White:
+  progression_balancing:
+    min: 50

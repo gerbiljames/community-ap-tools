@@ -24,7 +24,7 @@ META = b"meta_description: Community AP\nPokemon Crystal:\n  progression_balanci
 def test_the_repositorys_meta_file_loads():
     meta = load_meta(REPO_META)
     assert meta["meta_description"]
-    assert meta["Pokemon Crystal"]["progression_balancing"] == 35
+    assert meta["Pokemon Crystal"]["kanto_trainersanity"] == 0
 
 
 def test_cap_downloads_the_repositorys_meta_file():
