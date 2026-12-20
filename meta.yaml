@@ -134,3 +134,5 @@ Links Awakening DX Beta:
   in_game_hint_item_groups: []
 Trombone Champ:
   track_gating: loose
+CrossCode:
+  vt_skip: true
