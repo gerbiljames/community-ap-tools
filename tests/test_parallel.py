@@ -333,6 +333,48 @@ def test_option_limits_narrow_options_and_lower_values_outside_them(tmp_path):
     assert not any(line.startswith(APPLIED_MARKER) for line in unlimited)
 
 
+def test_a_minimum_keeps_the_texts_archipelago_reads():
+    from community_ap_tools.generate.run_generate import limited_option
+
+    # Reads text the way Archipelago's Range does
+    class Balancing:
+        range_start = 0
+        range_end = 99
+        default = 50
+
+        def __init__(self, value):
+            self.value = value
+
+        @classmethod
+        def from_text(cls, text):
+            text = text.lower()
+            if text.startswith("random-range-"):
+                return cls.custom_range(text)
+            if cls.range_start == 0 and text in ("true", "false"):
+                return cls(cls.default if text == "true" else 0)
+            return cls(int(text))
+
+        @classmethod
+        def custom_range(cls, text):
+            low, high = sorted(int(part) for part in text.split("-")[-2:])
+            if low < cls.range_start or high > cls.range_end:
+                raise Exception(f"{low}-{high} is outside allowed range")
+            return cls((low, high))
+
+    reported = []
+    limited = limited_option(Balancing, "Game", "balancing", 60, 99, reported.append)
+
+    assert limited.from_text("False").value == 60
+    assert limited.from_text("true").value == 60
+    assert limited.from_text("30").value == 60
+    assert [change["value"] for change in reported] == [0, 50, 30]
+    assert limited.from_text("random-range-0-80").value == (60, 80)
+    assert limited.from_text("random-range-middle-0-30").value == (60, 60)
+    assert limited.from_text("random-range-70-80").value == (70, 80)
+    with pytest.raises(ValueError):
+        limited.from_text("random-range-low-high")
+
+
 def test_a_batch_lists_each_limited_value_once(tmp_path):
     batch = new_batch(tmp_path / "stage", tmp_path / "Players", tmp_path / "batches", 2, seed=1)
     change = {"game": "Jigsaw", "option": "number_of_pieces", "value": 1000, "applied": 500}

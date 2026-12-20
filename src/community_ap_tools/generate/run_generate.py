@@ -68,11 +68,28 @@ def limited_option(option: type, game: str, name: str, low: int, high: int,
             report({"game": game, "option": name, "value": value, "applied": fitted})
         option.__init__(self, fitted)  # type: ignore[misc]
 
+    def from_text(cls: Any, text: str) -> Any:
+        # Archipelago only reads these for a range starting at 0, which a minimum changes
+        if text.lower() in ("true", "false"):
+            return cls(option.from_text(text).value)  # type: ignore[attr-defined]
+        return option.from_text.__func__(cls, text)  # type: ignore[attr-defined]
+
+    def custom_range(cls: Any, text: str) -> Any:
+        # Archipelago rejects a random-range-X-Y that reaches outside the option's range
+        parts = text.split("-")
+        try:
+            parts[-2:] = [str(fit(int(part))) for part in parts[-2:]]
+        except ValueError:
+            pass  # Archipelago's own error says what's wrong with it
+        return option.custom_range.__func__(cls, "-".join(parts))  # type: ignore[attr-defined]
+
     attrs = {
         "range_start": low,
         "range_end": high,
         "default": fit(getattr(option, "default", None)),
         "__init__": __init__,
+        "from_text": classmethod(from_text),
+        "custom_range": classmethod(custom_range),
         "__module__": option.__module__,
         "__qualname__": option.__qualname__,
         "__doc__": option.__doc__,
