@@ -10,6 +10,7 @@ Pokemon Emerald:
         +ability_blacklist: [Wonder Guard]
   trainersanity: false
   dexsanity: false
+  blind_trainers: true
   start_hints: []
 Pokemon Crystal:
   dexsanity: 0
