@@ -1,3 +1,3 @@
 """Command line tools for running Community AP."""
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
