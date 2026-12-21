@@ -124,6 +124,16 @@ The Wind Waker:
   reveal_full_sea_chart: true
   skip_rematch_bosses: true
   randomize_enemies: false
+  # Force players to start with fast travel. Also removes the items from the pool for players that
+  # used start_inventory by mistake.
+  triggers:
+    - option_name: game
+      option_result: The Wind Waker
+      options:
+        The Wind Waker:
+          +start_inventory_from_pool:
+            Wind Waker: 1
+            Ballad of Gales: 1
 "Metroid: Zero Mission":
   plasma_beam_hint: false
 Metroid Fusion:
